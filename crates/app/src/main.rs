@@ -70,10 +70,52 @@ struct Ctx {
     cache_epochs: Arc<std::sync::Mutex<HashMap<String, Arc<AtomicU64>>>>,
 }
 
+/// One `org.gnome.desktop.interface` value from the desktop's settings portal, as gdbus prints it (`(<<'Yaru'>>,)`).
+fn portal_setting(key: &str) -> Option<String> {
+    let out = std::process::Command::new("gdbus")
+        .args(["call", "--session", "--dest", "org.freedesktop.portal.Desktop"])
+        .args(["--object-path", "/org/freedesktop/portal/desktop"])
+        .args([
+            "--method",
+            "org.freedesktop.portal.Settings.Read",
+            "org.gnome.desktop.interface",
+            key,
+        ])
+        .output()
+        .ok()?;
+    let text = String::from_utf8(out.stdout).ok()?;
+    let v = match text.split('\'').nth(1) {
+        Some(s) => s.to_string(),
+        None => text.chars().filter(char::is_ascii_digit).collect(),
+    };
+    (out.status.success() && !v.is_empty() && v.len() < 64 && !v.contains('/')).then_some(v)
+}
+
+/// In the Flatpak the host's `icons/default` is a symlink into /etc, which the sandbox cannot follow, so the cursor
+/// loader finds no theme and shows a plain arrow for resize. Name the user's theme explicitly (the host icon
+/// directories are already shared and on `XCURSOR_PATH`).
+fn flatpak_cursor_theme() {
+    if std::env::var_os("FLATPAK_ID").is_none() || std::env::var_os("XCURSOR_THEME").is_some() {
+        return;
+    }
+    // SAFETY: runs first in main, before any thread exists.
+    unsafe {
+        if let Some(theme) = portal_setting("cursor-theme") {
+            std::env::set_var("XCURSOR_THEME", theme);
+        }
+        if std::env::var_os("XCURSOR_SIZE").is_none()
+            && let Some(size) = portal_setting("cursor-size")
+        {
+            std::env::set_var("XCURSOR_SIZE", size);
+        }
+    }
+}
+
 fn main() {
     if std::env::args().skip(1).any(|a| a == "-V" || a == "--version") {
         return println!("fastapiclient {}", env!("CARGO_PKG_VERSION"));
     }
+    flatpak_cursor_theme();
     // Fixtures (scripts/ui-snapshot.sh) never touch a real running instance.
     let fixture_run = fixtures::mode().is_some();
     // One window: a copy is already open, so it comes to the front and this one leaves before setting anything up.
