@@ -155,6 +155,21 @@ try:
     format_body()
     keys("ctrl+z")
     assert body() == compact, "No-op Format replaced the undo entry"
+    # Format must not drop the history before it: paste, type, Format, then undo all the way back.
+    # (Start from "x": copying an empty selection would leave a stale clipboard.)
+    keys("ctrl+a")
+    run("xdotool", "type", "--clearmodifiers", "x")
+    keys("ctrl+a")
+    paste(compact)
+    keys("End")
+    run("xdotool", "type", "--clearmodifiers", " ")
+    format_body()
+    keys("ctrl+z")
+    assert body() == compact + " ", "Undo of Format failed"
+    keys("ctrl+z")
+    assert body() == compact, "Undo after Format lost the typed edit"
+    keys("ctrl+z")
+    assert body() == "x", "Undo after Format lost the paste"
     print("PASS: verbatim keyboard paste, manual JSON Format, undo and selection restoration", flush=True)
     keys("ctrl+a")
     long = '{"SCROLLSTART":"' + "m" * 180 + 'SCROLLEND"}'

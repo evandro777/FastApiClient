@@ -1203,6 +1203,32 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
         editor::enter(&text, anchor.max(0) as usize, caret.max(0) as usize, kind)
     });
     code_editing.on_format(|text, kind| payload::format(&text, kind).into());
+    // Bounded: typing pushes one entry per edit.
+    let history: Rc<RefCell<HashMap<i32, Vec<CodeChange>>>> = Rc::default();
+    code_editing.on_undo_push({
+        let history = history.clone();
+        move |slot, text, anchor, caret| {
+            let mut history = history.borrow_mut();
+            let stack = history.entry(slot).or_default();
+            if stack.len() >= 200 {
+                stack.remove(0);
+            }
+            stack.push(CodeChange { text, anchor, caret });
+        }
+    });
+    code_editing.on_undo_pop({
+        let history = history.clone();
+        move |slot| match history.borrow_mut().entry(slot).or_default().pop() {
+            Some(change) => change,
+            None => CodeChange {
+                anchor: -1,
+                ..Default::default()
+            },
+        }
+    });
+    code_editing.on_undo_clear(move |slot| {
+        history.borrow_mut().remove(&slot);
+    });
     code_editing.on_line_numbers(|text| editor::line_numbers(&text).into());
     let validation_timer = slint::Timer::default();
     ui.on_validate_body({

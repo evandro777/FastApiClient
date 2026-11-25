@@ -146,7 +146,8 @@ pub enum EnvError {
 
 impl Environment {
     pub fn parse(text: &str) -> Result<Value, EnvError> {
-        match serde_json::from_str::<Value>(text) {
+        let text = json_without_comments(text).unwrap_or_else(|| text.to_owned());
+        match serde_json::from_str::<Value>(&text) {
             Ok(v @ Value::Object(_)) => Ok(v),
             Ok(_) => Err(EnvError::NotObject),
             Err(e) => Err(EnvError::Invalid(e.to_string())),
@@ -165,6 +166,48 @@ impl Environment {
         };
         String::from_utf8(out).unwrap_or_default()
     }
+}
+
+fn json_without_comments(text: &str) -> Option<String> {
+    let bytes = text.as_bytes();
+    let mut out = bytes.to_vec();
+    let (mut i, mut quoted) = (0, false);
+    while i < bytes.len() {
+        if quoted {
+            match bytes[i] {
+                b'\\' => i += 1,
+                b'"' => quoted = false,
+                _ => {}
+            }
+        } else if bytes[i] == b'"' {
+            quoted = true;
+        } else if bytes[i..].starts_with(b"//") || bytes[i..].starts_with(b"/*") {
+            let start = i;
+            let block = bytes[i + 1] == b'*';
+            i += 2;
+            if block {
+                while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
+                    i += 1;
+                }
+                if i == bytes.len() {
+                    return None;
+                }
+                i += 2;
+            } else {
+                while i < bytes.len() && bytes[i] != b'\n' {
+                    i += 1;
+                }
+            }
+            for byte in &mut out[start..i] {
+                if !matches!(*byte, b'\n' | b'\r') {
+                    *byte = b' ';
+                }
+            }
+            continue;
+        }
+        i += 1;
+    }
+    Some(String::from_utf8(out).expect("comments were replaced with ASCII whitespace"))
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -336,8 +379,18 @@ mod tests {
     #[test]
     fn environment_text_must_be_a_json_object() {
         assert!(Environment::parse(r#"{"host": "x", "db": {"port": 1}}"#).is_ok());
+        assert!(
+            Environment::parse(
+                "{\n  // server\n  \"host\": \"http://example.com/*path*/\", /* port */ \"port\": 8080\n}"
+            )
+            .is_ok()
+        );
         assert_eq!(Environment::parse("[1]"), Err(EnvError::NotObject));
         assert!(matches!(Environment::parse(r#"{"host": "#), Err(EnvError::Invalid(_))));
+        assert!(matches!(
+            Environment::parse("{/* unfinished"),
+            Err(EnvError::Invalid(_))
+        ));
         assert_eq!(Environment::default().pretty(), "{}");
         let env = Environment {
             name: "x".into(),

@@ -14,6 +14,10 @@ export global CodeEditing {
     pure callback format(string, int) -> string;
     pure callback line-numbers(string) -> string;
     callback highlight(string, int, int);
+    // Undo history kept in Rust: setting the text from code (Format, Tab, Enter, picks) wipes the widget's own.
+    callback undo-push(int, string, int, int);
+    callback undo-pop(int) -> CodeChange;
+    callback undo-clear(int);
     in property <ColoredText> request;
     in property <ColoredText> response;
     in property <ColoredText> environment;
@@ -41,9 +45,17 @@ export component CodeEdit inherits Rectangle {
     property <length> line-height: two-lines.preferred-height - one-line.preferred-height;
     property <int> first-line: max(0, floor(-view.content-y / root.line-height));
     property <int> visible-lines: ceil(view.visible-height / root.line-height) + 1;
-    changed text => { CodeEditing.highlight(root.text, root.syntax-kind, root.highlight-slot); }
+    changed text => {
+        CodeEditing.highlight(root.text, root.syntax-kind, root.highlight-slot);
+        // A text that did not come from our own edits (another request) starts a new history.
+        if root.tracked && root.text != root.last-text {
+            if !root.pasting { CodeEditing.undo-clear(root.highlight-slot); }
+            root.pasting = false;
+            root.last-text = root.text;
+        }
+    }
     changed syntax-kind => { CodeEditing.highlight(root.text, root.syntax-kind, root.highlight-slot); }
-    init => { CodeEditing.highlight(root.text, root.syntax-kind, root.highlight-slot); }
+    init => { CodeEditing.highlight(root.text, root.syntax-kind, root.highlight-slot); root.last-text = root.text; }
     public function set-selection-offsets(anchor: int, caret: int) { input.set-selection-offsets(anchor, caret); }
     public function select-all() { input.select-all(); }
     public function copy() { input.copy(); }
@@ -60,6 +72,10 @@ export component CodeEdit inherits Rectangle {
     property <int> undo-caret;
     property <int> undo-anchor;
     property <bool> can-undo;
+    property <bool> tracked: root.body-kind != 0 && !root.read-only;
+    property <string> last-text;
+    // A paste is recorded before it runs; the text change it causes is ours, not a new request's text.
+    property <bool> pasting;
     property <bool> tab-navigation;
     property <length> cx;
     property <length> cy;
@@ -79,10 +95,15 @@ export component CodeEdit inherits Rectangle {
         root.undo-caret = input.cursor-position-byte-offset;
     }
     function apply(change: CodeChange) {
-        root.remember();
+        if root.tracked {
+            CodeEditing.undo-push(root.highlight-slot, input.text, input.anchor-position-byte-offset, input.cursor-position-byte-offset);
+            root.last-text = change.text;
+        } else {
+            root.remember();
+            root.can-undo = true;
+        }
         input.text = change.text;
         input.set-selection-offsets(change.anchor, change.caret);
-        root.can-undo = true;
         list.dismiss();
         root.edited(input.text);
     }
@@ -200,6 +221,14 @@ export component CodeEdit inherits Rectangle {
                 edited => {
                     root.tab-navigation = false;
                     root.can-undo = false;
+                    if root.tracked && root.text != root.last-text {
+                        if !root.pasting {
+                            let caret = VarAssist.caret(self.text, root.last-text);
+                            CodeEditing.undo-push(root.highlight-slot, root.last-text, caret, caret);
+                        }
+                        root.pasting = false;
+                        root.last-text = self.text;
+                    }
                     root.edited(self.text);
                     if root.var-assist { list.update(self.text, self.cursor-position-byte-offset, false); }
                 }
@@ -210,6 +239,16 @@ export component CodeEdit inherits Rectangle {
                     // Keep keyboard focus navigation available when both Tab directions edit text.
                     if event.text == Key.Escape { root.tab-navigation = true; return accept; }
                     if event.text == Key.Tab && root.tab-navigation { return reject; }
+                    if root.tracked && event.modifiers.control && !event.modifiers.shift && (event.text == "z" || event.text == "\u{1a}") {
+                        let prev = CodeEditing.undo-pop(root.highlight-slot);
+                        if prev.anchor >= 0 {
+                            root.last-text = prev.text;
+                            self.text = prev.text;
+                            self.set-selection-offsets(prev.anchor, prev.caret);
+                            root.edited(self.text);
+                        }
+                        return accept;
+                    }
                     if root.can-undo && event.modifiers.control && !event.modifiers.shift && (event.text == "z" || event.text == "\u{1a}") {
                         root.can-undo = false;
                         self.text = root.undo-text;
@@ -222,6 +261,10 @@ export component CodeEdit inherits Rectangle {
                         return accept;
                     }
                     if root.body-kind != 0 && ((event.modifiers.control && !event.modifiers.alt && (event.text == "v" || event.text == "\u{16}")) || (event.modifiers.shift && event.text == Key.Insert)) {
+                        if root.tracked {
+                            CodeEditing.undo-push(root.highlight-slot, self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
+                            root.pasting = true;
+                        }
                         self.paste();
                         return accept;
                     }
@@ -275,10 +318,12 @@ export component CodeEdit inherits Rectangle {
             let c = input.cursor-position-byte-offset;
             let after = VarAssist.insert-caret(input.text, c, name);
             root.undo-text = input.text;
+            if root.tracked { CodeEditing.undo-push(root.highlight-slot, input.text, c, c); }
             input.text = VarAssist.insert(input.text, c, name);
+            root.last-text = input.text;
             root.undo-caret = VarAssist.caret(input.text, root.undo-text);
             root.undo-anchor = root.undo-caret;
-            root.can-undo = true;
+            root.can-undo = !root.tracked;
             input.set-selection-offsets(after, after);
             root.edited(input.text);
         }
