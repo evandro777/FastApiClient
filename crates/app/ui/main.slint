@@ -179,6 +179,7 @@ export component Main inherits Window {
     in-out property <bool> about-open: false;
     in-out property <bool> menu-open: false; // the Preferences dialog
     in-out property <bool> auto-beautify: true;
+    in-out property <int> indent-spaces: 4;
     in-out property <float> sidebar-width: 300;
     in-out property <float> request-split: 0.5;
     // 0 follows the system, 1 light, 2 dark (settings.theme, saved as soon as it changes). Palette.color-scheme is the
@@ -187,6 +188,7 @@ export component Main inherits Window {
     // 0 follows the system, 1 English, 2 Português (settings.language, saved as soon as it changes).
     in-out property <int> language-index: 0;
     callback language-changed(int);
+    callback indent-spaces-changed(int);
     callback theme-changed(int);
     changed color-scheme-index => {
         Palette.color-scheme = root.color-scheme-index == 1 ? ColorScheme.light
@@ -319,6 +321,7 @@ export component Main inherits Window {
     callback new-project(string); // creates the project with this name; asked for by the prompt (kind 5)
     callback new-folder(string);
     callback new-request(string);
+    callback duplicate-request(string);
     callback rename(string);
     callback delete-selected();
     callback rename-project(string);
@@ -355,9 +358,15 @@ export component Main inherits Window {
         root.prompt-text = Tr.default-name(folder ? 1 : 2);
         root.prompt-open = true;
     }
+    public function ask-duplicate() {
+        root.prompt-kind = 12;
+        root.prompt-text = root.selected-name + @tr(" copy");
+        root.prompt-open = true;
+    }
     pure function prompt-title(kind: int) -> string {
         if kind == 10 { return @tr("New folder"); }
         if kind == 11 { return @tr("New request"); }
+        if kind == 12 { return @tr("Duplicate request"); }
         if kind == 2 { return @tr("New environment"); }
         if kind == 5 { return @tr("New project"); }
         if kind == 6 { return @tr("Rename project"); }
@@ -368,6 +377,7 @@ export component Main inherits Window {
     pure function prompt-confirm(kind: int) -> string {
         if kind == 8 { return @tr("Send"); }
         if kind == 2 || kind == 5 || kind == 10 || kind == 11 { return @tr("Create"); }
+        if kind == 12 { return @tr("Duplicate"); }
         if kind == 1 || kind == 4 || kind == 7 { return @tr("Delete"); }
         return @tr("Rename");
     }
@@ -403,6 +413,7 @@ export component Main inherits Window {
             manage => { root.manage-open = true; }
             new-folder => { root.ask-create(true); }
             new-request => { root.ask-create(false); }
+            duplicate => { root.ask-duplicate(); }
             rename => { root.ask-name(); }
             delete => { root.prompt-kind = 1; root.prompt-open = true; }
         }
@@ -894,9 +905,11 @@ export component Main inherits Window {
         width: root.width;
         height: root.height;
         auto-beautify <=> root.auto-beautify;
+        indent-spaces <=> root.indent-spaces;
         color-scheme-index <=> root.color-scheme-index;
         language-index <=> root.language-index;
         language-changed(i) => { root.language-changed(i); }
+        indent-spaces-changed(i) => { root.indent-spaces-changed(i); }
         toggled => { root.response-view(true); }
         about => { root.menu-open = false; root.about-open = true; }
         dismiss => { root.menu-open = false; sidebar.focus-tree(); }
@@ -971,7 +984,7 @@ export component Main inherits Window {
     if root.prompt-open: Prompt {
         width: root.width;
         height: root.height;
-        with-input: root.prompt-kind == 0 || root.prompt-kind == 2 || root.prompt-kind == 3 || root.prompt-kind == 5
+        with-input: root.prompt-kind == 0 || root.prompt-kind == 2 || root.prompt-kind == 3 || root.prompt-kind == 5 || root.prompt-kind == 12
             || root.prompt-kind == 6 || root.prompt-kind == 9 || root.prompt-kind == 10 || root.prompt-kind == 11;
         title: root.prompt-kind == 9 ? root.send-prompt-title : root.prompt-title(root.prompt-kind);
         message: root.prompt-kind == 9 ? root.send-prompt-description : root.prompt-message(root.prompt-kind);
@@ -996,6 +1009,7 @@ export component Main inherits Window {
             else if root.prompt-kind == 9 { root.send-prompt-reply(true, t); }
             else if root.prompt-kind == 10 { root.new-folder(t); }
             else if root.prompt-kind == 11 { root.new-request(t); }
+            else if root.prompt-kind == 12 { root.duplicate-request(t); }
             else { root.env-delete(); }
         }
     }

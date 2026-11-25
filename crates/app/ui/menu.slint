@@ -54,11 +54,13 @@ component MenuCard inherits Rectangle {
 // Preferences: Appearance first (the family rule), then the app's own options. This is where future ones go.
 export component MainMenu inherits MenuCard {
     in-out property <bool> auto-beautify;
+    in-out property <int> indent-spaces;
     // 0 follows the system, 1 light, 2 dark (settings.theme).
     in-out property <int> color-scheme-index;
     // 0 follows the system, 1 English, 2 Português (settings.language).
     in-out property <int> language-index;
     callback language-changed(int);
+    callback indent-spaces-changed(int);
     callback toggled();
     title: @tr("Preferences");
     card-width: Family.dialog-width;
@@ -79,6 +81,18 @@ export component MainMenu inherits MenuCard {
             model: [@tr("System"), "English", "Português (Brasil)"];
             current-index <=> root.language-index;
             selected(_) => { root.language-changed(self.current-index); }
+        }
+    }
+    PrefRow {
+        label: @tr("Indent spaces");
+        ComboBox {
+            width: Family.control-width;
+            model: [@tr("2 spaces"), @tr("4 spaces")];
+            current-index: root.indent-spaces == 2 ? 0 : 1;
+            selected(_) => {
+                root.indent-spaces = self.current-index == 0 ? 2 : 4;
+                root.indent-spaces-changed(root.indent-spaces);
+            }
         }
     }
     PrefRow {

@@ -172,19 +172,17 @@ pub fn store(ui: &Main, t: &Tables, methods: &VecModel<SharedString>, node: Node
 
 pub type Methods = Rc<VecModel<SharedString>>;
 
-/// What Tab inserts in the JSON, XML and environment editors.
-pub const INDENT: &str = "    ";
-
 /// Offsets are UTF-8 byte positions, as used by Slint. Keep selection direction when editing whole lines.
-pub fn indent(text: &str, anchor: usize, caret: usize, unindent: bool) -> CodeChange {
+pub fn indent(text: &str, anchor: usize, caret: usize, unindent: bool, spaces: usize) -> CodeChange {
+    let indent = " ".repeat(spaces);
     let (anchor, caret) = (snap(text, anchor), snap(text, caret));
     if anchor == caret && !unindent {
         let mut out = text.to_owned();
-        out.insert_str(caret, INDENT);
+        out.insert_str(caret, &indent);
         return CodeChange {
             text: out.into(),
-            anchor: (caret + INDENT.len()) as i32,
-            caret: (caret + INDENT.len()) as i32,
+            anchor: (caret + indent.len()) as i32,
+            caret: (caret + indent.len()) as i32,
         };
     }
     let (start, end) = (anchor.min(caret), anchor.max(caret));
@@ -199,7 +197,7 @@ pub fn indent(text: &str, anchor: usize, caret: usize, unindent: bool) -> CodeCh
         } else {
             text[line..]
                 .bytes()
-                .take(INDENT.len())
+                .take(indent.len())
                 .take_while(|&b| b == b' ')
                 .count()
         };
@@ -216,18 +214,18 @@ pub fn indent(text: &str, anchor: usize, caret: usize, unindent: bool) -> CodeCh
                 if unindent {
                     result -= removed.min(position - line);
                 } else {
-                    result += INDENT.len();
+                    result += indent.len();
                 }
             }
         }
         result as i32
     };
-    let mut out = String::with_capacity(text.len() + if unindent { 0 } else { edits.len() * INDENT.len() });
+    let mut out = String::with_capacity(text.len() + if unindent { 0 } else { edits.len() * indent.len() });
     let mut copied = 0;
     for &(line, removed) in &edits {
         out.push_str(&text[copied..line]);
         if !unindent {
-            out.push_str(INDENT);
+            out.push_str(&indent);
         }
         copied = line + removed;
     }
@@ -254,7 +252,7 @@ pub fn line_numbers(text: &str) -> String {
 }
 
 /// Enter replaces the selection, preserving its line's indent. Only request editors use this.
-pub fn enter(text: &str, anchor: usize, caret: usize, kind: i32) -> CodeChange {
+pub fn enter(text: &str, anchor: usize, caret: usize, kind: i32, spaces: usize) -> CodeChange {
     let (start, end) = (snap(text, anchor.min(caret)), snap(text, anchor.max(caret)));
     let line = text[..start].rsplit('\n').next().unwrap_or("");
     let indent = &line[..line.bytes().take_while(|b| matches!(b, b' ' | b'\t')).count()];
@@ -276,7 +274,7 @@ pub fn enter(text: &str, anchor: usize, caret: usize, kind: i32) -> CodeChange {
         })
     };
     let eol = if text.contains("\r\n") { "\r\n" } else { "\n" };
-    let extra = if opening { INDENT } else { "" };
+    let extra = if opening { " ".repeat(spaces) } else { String::new() };
     let mut out = format!("{}{eol}{indent}{extra}", &text[..start]);
     let position = out.len() as i32;
     if opening && matching {
@@ -398,25 +396,30 @@ mod tests {
 
     #[test]
     fn enter_indents_and_splits_matching_delimiters() {
-        let c = enter("    {}", 5, 5, 3);
+        let c = enter("    {}", 5, 5, 3, 4);
         assert_eq!(c.text, "    {\n        \n    }");
         assert_eq!((c.anchor, c.caret), (14, 14));
-        assert_eq!(enter("[ ]", 1, 1, 3).text, "[\n    \n]");
-        assert_eq!(enter("  <a></a>", 5, 5, 4).text, "  <a>\n      \n  </a>");
-        assert_eq!(enter("<a/>", 4, 4, 4).text, "<a/>\n");
+        assert_eq!(enter("[ ]", 1, 1, 3, 4).text, "[\n    \n]");
+        assert_eq!(enter("{}", 1, 1, 3, 2).text, "{\n  \n}");
+        assert_eq!(enter("  <a></a>", 5, 5, 4, 2).text, "  <a>\n    \n  </a>");
+        assert_eq!(enter("  <a></a>", 5, 5, 4, 4).text, "  <a>\n      \n  </a>");
+        assert_eq!(enter("<a/>", 4, 4, 4, 4).text, "<a/>\n");
         for source in ["hello>", "<!-- <a>", "<![CDATA[<a>", "<a x='>"] {
-            assert_eq!(enter(source, source.len(), source.len(), 4).text, format!("{source}\n"));
+            assert_eq!(
+                enter(source, source.len(), source.len(), 4, 4).text,
+                format!("{source}\n")
+            );
         }
-        assert_eq!(enter("<a x='>'>", 9, 9, 4).text, "<a x='>'>\n    ");
-        assert_eq!(enter("<a></b>", 3, 3, 4).text, "<a>\n    </b>");
-        assert_eq!(enter("  abc", 5, 5, 3).text, "  abc\n  ");
-        assert_eq!(enter("{\n    ", 6, 6, 3).text, "{\n    \n    ");
-        assert_eq!(enter("<a>\n    ", 8, 8, 4).text, "<a>\n    \n    ");
-        assert_eq!(enter("  abc", 5, 2, 3).text, "  \n  ");
-        assert_eq!(enter("\"{", 2, 2, 3).text, "\"{\n");
-        assert_eq!(enter("// {", 4, 4, 3).text, "// {\n");
+        assert_eq!(enter("<a x='>'>", 9, 9, 4, 4).text, "<a x='>'>\n    ");
+        assert_eq!(enter("<a></b>", 3, 3, 4, 4).text, "<a>\n    </b>");
+        assert_eq!(enter("  abc", 5, 5, 3, 4).text, "  abc\n  ");
+        assert_eq!(enter("{\n    ", 6, 6, 3, 4).text, "{\n    \n    ");
+        assert_eq!(enter("<a>\n    ", 8, 8, 4, 4).text, "<a>\n    \n    ");
+        assert_eq!(enter("  abc", 5, 2, 3, 4).text, "  \n  ");
+        assert_eq!(enter("\"{", 2, 2, 3, 4).text, "\"{\n");
+        assert_eq!(enter("// {", 4, 4, 3, 4).text, "// {\n");
         assert_eq!(
-            enter("{\r\n    []\r\n}", 8, 8, 3).text,
+            enter("{\r\n    []\r\n}", 8, 8, 3, 4).text,
             "{\r\n    [\r\n        \r\n    ]\r\n}"
         );
     }
@@ -472,21 +475,26 @@ mod tests {
 
     #[test]
     fn tab_preserves_selected_lines_and_direction() {
-        let change = indent("ab\ncd\nef", 4, 1, false);
+        let change = indent("ab\ncd\nef", 4, 1, false, 4);
         assert_eq!(change.text, "    ab\n    cd\nef");
         assert_eq!((change.anchor, change.caret), (12, 5));
-        assert_eq!(indent("ab\ncd", 0, 3, false).text, "    ab\ncd");
-        assert_eq!(indent("hello world", 0, 5, false).text, "    hello world");
-        assert_eq!(indent("ab", 1, 1, false).text, "a    b");
-        assert_eq!(indent("", 0, 0, false).text, "    ");
+        assert_eq!(indent("ab\ncd", 0, 3, false, 4).text, "    ab\ncd");
+        assert_eq!(indent("hello world", 0, 5, false, 4).text, "    hello world");
+        assert_eq!(indent("ab", 1, 1, false, 4).text, "a    b");
+        assert_eq!(indent("", 0, 0, false, 4).text, "    ");
+        assert_eq!(indent("ab\ncd", 0, 3, false, 2).text, "  ab\ncd");
+        assert_eq!(indent("ab", 1, 1, false, 2).text, "a  b");
+        let change = indent("a\nb", 3, 0, false, 2);
+        assert_eq!(change.text, "  a\n  b");
+        assert_eq!((change.anchor, change.caret), (7, 2));
     }
 
     #[test]
     fn offsets_inside_a_character_or_past_the_end_are_safe() {
         // "é" is two bytes: offset 1 is inside it and snaps back to its start.
-        assert_eq!(indent("é", 1, 1, false).text, "    é");
-        assert_eq!(indent("ab", 99, 99, false).text, "ab    ");
-        let change = indent("é\r\n猫", 0, 7, false);
+        assert_eq!(indent("é", 1, 1, false, 4).text, "    é");
+        assert_eq!(indent("ab", 99, 99, false, 4).text, "ab    ");
+        let change = indent("é\r\n猫", 0, 7, false, 4);
         assert_eq!(change.text, "    é\r\n    猫");
         assert_eq!((change.anchor, change.caret), (4, 15));
     }
@@ -494,12 +502,14 @@ mod tests {
     #[test]
     fn unindent_handles_mixed_whitespace_and_carets_in_the_indent() {
         let text = "    a\r\n\tb\r\n  c\r\nd";
-        let change = indent(text, text.len(), 2, true);
+        let change = indent(text, text.len(), 2, true, 4);
         assert_eq!(change.text, "a\r\nb\r\nc\r\nd");
         assert_eq!((change.anchor, change.caret), (10, 0));
-        let change = indent("  é", 1, 1, true);
+        let change = indent("  é", 1, 1, true, 4);
         assert_eq!(change.text, "é");
         assert_eq!((change.anchor, change.caret), (0, 0));
-        assert_eq!(indent("a\n", 2, 2, true).text, "a\n");
+        assert_eq!(indent("a\n", 2, 2, true, 4).text, "a\n");
+        assert_eq!(indent("    a", 5, 5, true, 2).text, "  a");
+        assert_eq!(indent("  a\n    b", 9, 0, true, 2).text, "a\n  b");
     }
 }

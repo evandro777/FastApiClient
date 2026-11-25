@@ -636,12 +636,28 @@ msgid "New request"
 msgstr "Nova requisição"
 
 msgctxt "Sidebar"
+msgid "Duplicate"
+msgstr "Duplicar"
+
+msgctxt "Sidebar"
 msgid "Rename (F2)"
 msgstr "Renomear (F2)"
 
 msgctxt "Sidebar"
 msgid "Delete"
 msgstr "Excluir"
+
+msgctxt "Main"
+msgid "Duplicate request"
+msgstr "Duplicar requisição"
+
+msgctxt "Main"
+msgid "Duplicate"
+msgstr "Duplicar"
+
+msgctxt "Main"
+msgid " copy"
+msgstr " cópia"
 
 msgctxt "Main"
 msgid "Preferences"
@@ -690,6 +706,18 @@ msgstr "Escuro"
 msgctxt "MainMenu"
 msgid "Language"
 msgstr "Idioma"
+
+msgctxt "MainMenu"
+msgid "Indent spaces"
+msgstr "Espaços de indentação"
+
+msgctxt "MainMenu"
+msgid "2 spaces"
+msgstr "2 espaços"
+
+msgctxt "MainMenu"
+msgid "4 spaces"
+msgstr "4 espaços"
 
 msgctxt "MenuCard"
 msgid "About"

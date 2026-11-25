@@ -243,6 +243,24 @@ impl Workspace {
         Some(s.project)
     }
 
+    /// Clones the selected request into the same folder and selects the copy.
+    pub fn duplicate_request(&mut self, name: &str) -> Option<usize> {
+        let s = self.sel.filter(|s| s.kind() == Kind::Request && self.valid(*s))?;
+        let p = self.projects.get_mut(s.project)?;
+        let requests = match s.folder {
+            Some(f) => &mut p.folders.get_mut(f)?.requests,
+            None => &mut p.requests,
+        };
+        let mut copy = requests.get(s.request?)?.clone();
+        copy.name = name.into();
+        requests.push(copy);
+        self.sel = Some(Sel {
+            request: Some(requests.len() - 1),
+            ..s
+        });
+        Some(s.project)
+    }
+
     /// Deletes the selection (a folder takes its requests with it) and selects the parent.
     pub fn delete(&mut self) -> Option<Deleted> {
         let s = self.sel.filter(|s| self.valid(*s))?;
@@ -505,6 +523,34 @@ mod tests {
         let expected = [(0, "F"), (1, "in-folder"), (0, "root")];
         assert_eq!(names(&ws), expected.map(|(d, t)| (d, t.to_string())));
         assert_eq!(ws.tree().iter().filter(|t| t.selected).count(), 1);
+    }
+
+    #[test]
+    fn duplicate_request_copies_all_fields_in_place_and_selects_it() {
+        let mut ws = sample();
+        let mut expected = Request {
+            name: "in-folder".into(),
+            method: "PATCH".into(),
+            url: "https://example.test".into(),
+            ..Request::default()
+        };
+        ws.projects[0].folders[0].requests[0] = expected.clone();
+        ws.select(Sel {
+            project: 0,
+            folder: Some(0),
+            request: Some(0),
+        });
+        assert_eq!(ws.duplicate_request("in-folder copy"), Some(0));
+        expected.name = "in-folder copy".into();
+        assert_eq!(ws.projects[0].folders[0].requests[1], expected);
+        assert_eq!(
+            ws.sel,
+            Some(Sel {
+                project: 0,
+                folder: Some(0),
+                request: Some(1)
+            })
+        );
     }
 
     /// P > A > (B > "deep", "in-a"), C, plus a sibling folder D at the top. Folder indexes: A0 B1 C2 D3.

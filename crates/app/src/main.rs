@@ -166,6 +166,7 @@ fn main() {
         }
     }
     ui.set_auto_beautify(settings.auto_beautify);
+    ui.set_indent_spaces(i32::from(settings.indent_spaces));
     ui.set_sidebar_width(settings.sidebar_width);
     ui.set_request_split(settings.request_split);
     ui.set_color_scheme_index(theme_index(&settings.theme));
@@ -1027,6 +1028,28 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             refresh(&ui, &c, true);
         }
     });
+    ui.on_duplicate_request({
+        let (weak, c) = (ui.as_weak(), c.clone());
+        move |name| {
+            let name = name.trim();
+            if name.is_empty() {
+                return;
+            }
+            let ui = weak.unwrap();
+            flush(&ui, &c);
+            {
+                let mut app = c.app.borrow_mut();
+                if let Some(i) = app.ws.duplicate_request(name) {
+                    let project = app.ws.projects[i].id.clone();
+                    invalidate_project_responses(&c, &project);
+                    if app.persist {
+                        save(&ui, &mut app, i);
+                    }
+                }
+            }
+            refresh(&ui, &c, true);
+        }
+    });
     ui.on_rename({
         let (weak, c) = (ui.as_weak(), c.clone());
         move |name| {
@@ -1196,13 +1219,36 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
     if let Some(family) = mono {
         code_editing.set_monospace_family(fonts.family_name(family).unwrap_or("DejaVu Sans Mono").into());
     }
-    code_editing.on_indent(|text, anchor, caret, unindent| {
-        editor::indent(&text, anchor.max(0) as usize, caret.max(0) as usize, unindent)
+    code_editing.on_indent({
+        let weak = ui.as_weak();
+        move |text, anchor, caret, unindent| {
+            let spaces = weak
+                .upgrade()
+                .map(|ui| if ui.get_indent_spaces() == 2 { 2 } else { 4 })
+                .unwrap_or(4);
+            editor::indent(&text, anchor.max(0) as usize, caret.max(0) as usize, unindent, spaces)
+        }
     });
-    code_editing.on_enter(|text, anchor, caret, kind| {
-        editor::enter(&text, anchor.max(0) as usize, caret.max(0) as usize, kind)
+    code_editing.on_enter({
+        let weak = ui.as_weak();
+        move |text, anchor, caret, kind| {
+            let spaces = weak
+                .upgrade()
+                .map(|ui| if ui.get_indent_spaces() == 2 { 2 } else { 4 })
+                .unwrap_or(4);
+            editor::enter(&text, anchor.max(0) as usize, caret.max(0) as usize, kind, spaces)
+        }
     });
-    code_editing.on_format(|text, kind| payload::format(&text, kind).into());
+    code_editing.on_format({
+        let weak = ui.as_weak();
+        move |text, kind| {
+            let spaces = weak
+                .upgrade()
+                .map(|ui| if ui.get_indent_spaces() == 2 { 2 } else { 4 })
+                .unwrap_or(4);
+            payload::format(&text, kind, spaces).into()
+        }
+    });
     // Bounded: typing pushes one entry per edit.
     let history: Rc<RefCell<HashMap<i32, Vec<CodeChange>>>> = Rc::default();
     code_editing.on_undo_push({
@@ -1588,6 +1634,20 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             }
         }
     });
+    ui.on_indent_spaces_changed({
+        let (weak, c, settings) = (ui.as_weak(), c.clone(), settings.clone());
+        move |spaces| {
+            let spaces = if spaces == 2 { 2 } else { 4 };
+            if let Some(ui) = weak.upgrade() {
+                ui.set_indent_spaces(spaces);
+            }
+            let mut settings = settings.borrow_mut();
+            if settings.indent_spaces != spaces as u8 && c.app.borrow().persist {
+                settings.indent_spaces = spaces as u8;
+                settings.save();
+            }
+        }
+    });
     // Window size and selection are remembered for the next start.
     ui.window().on_close_requested({
         let (weak, c, settings) = (ui.as_weak(), c.clone(), settings.clone());
@@ -1616,6 +1676,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                     (settings.last_folder, settings.last_request) =
                         (sel.and_then(|s| s.folder), sel.and_then(|s| s.request));
                     settings.auto_beautify = ui.get_auto_beautify();
+                    settings.indent_spaces = if ui.get_indent_spaces() == 2 { 2 } else { 4 };
                     settings.sidebar_width = ui.get_sidebar_width();
                     settings.request_split = ui.get_request_split();
                     settings.theme = THEMES

@@ -15,9 +15,9 @@ Landing page: <https://evandro777.github.io/FastApiClient/> (published by the Fl
 
 ## Features
 
-- **Build and organize requests.** Create projects and nested folders, then add requests with a method, URL, query parameters, headers, authentication and a body. Shared headers and authentication can be set for a project or folder.
+- **Build and organize requests.** Create projects and nested folders, then add requests with a method, URL, query parameters, headers, authentication and a body. Select a request to duplicate it from its row action. Shared headers and authentication can be set for a project or folder.
 - **Reuse values.** Define variables in environments and use them across requests. Requests can use dates, ask for input while sending, or take values from another request's JSON response, which supports common token and dependent-request workflows.
-- **Edit and inspect data.** Edit JSON and XML with syntax colors, validation and formatting. View responses as received or in a formatted view, inspect response headers and the request that was sent, and search or copy response text. Recent responses remain available as you move between requests during the session.
+- **Edit and inspect data.** Edit JSON and XML with syntax colors, validation and formatting. Choose 2 or 4 spaces for editor indentation and request formatting. View responses as received or in a formatted view, inspect response headers and the request that was sent, and search or copy response text. Recent responses remain available as you move between requests during the session.
 - **Import and export.** Import projects from FastApiClient files or Insomnia v5 exports, and export projects to files. Review exported data before sharing because it may contain credentials.
 - **Linux desktop app.** English and Portuguese interface, light and dark themes, and a resizable one-window layout.
 

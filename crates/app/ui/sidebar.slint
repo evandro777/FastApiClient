@@ -1,6 +1,6 @@
-import { Button, ComboBox, Palette, ScrollView } from "std-widgets.slint";
+import { ComboBox, Palette, ScrollView } from "std-widgets.slint";
 import { Family } from "family.slint";
-import { GhostButton, MenuButton, SearchBox } from "controls.slint";
+import { GhostButton, LabeledIconButton, MenuButton, SearchBox } from "controls.slint";
 
 // One line of the project tree. `project`, `folder` and `request` are indexes (-1 = none) that identify the node.
 export struct TreeRow {
@@ -28,10 +28,11 @@ component MethodBadge inherits Text {
 
 component MenuEntry inherits Rectangle {
     in property <string> label;
+    in property <bool> selected: false;
     callback activated();
     height: 30px;
     border-radius: 3px;
-    background: ta.has-hover ? Family.selected : transparent;
+    background: ta.has-hover || root.selected ? Family.selected : transparent;
     HorizontalLayout {
         padding-left: 10px;
         padding-right: 10px;
@@ -68,7 +69,9 @@ export component Sidebar inherits Rectangle {
     callback new-folder();
     callback new-request();
     callback rename();
+    callback duplicate();
     callback delete();
+    property <int> context-menu-trigger: 0;
     background: Palette.alternate-background;
 
     // Gives the keyboard back to the tree (F2) after a dialog closed.
@@ -108,6 +111,11 @@ export component Sidebar inherits Rectangle {
                 root.rename();
                 return accept;
             }
+            if root.selected-index >= 0 && (event.text == Key.Menu || (event.text == Key.Return && event.modifiers.alt
+                && !event.modifiers.control && !event.modifiers.shift && !event.modifiers.meta)) {
+                root.context-menu-trigger += 1;
+                return accept;
+            }
             // The same shortcut as in the editor, for when the tree has the keyboard.
             if event.text == Key.Return && event.modifiers.control {
                 root.send();
@@ -133,16 +141,23 @@ export component Sidebar inherits Rectangle {
                 Rectangle { horizontal-stretch: 1; }
                 MenuButton { y: (parent.height - self.height) / 2; label: @tr("Preferences"); clicked => { root.menu(); } }
             }
-            HorizontalLayout {
-                spacing: 4px;
-                ComboBox {
-                    horizontal-stretch: 1;
-                    model: root.project-options;
-                    enabled: root.project-options.length > 0;
-                    current-index <=> root.project-index;
-                    selected(v) => { root.project-activated(self.current-index); }
+            project-row := Rectangle {
+                height: Family.control-height;
+                HorizontalLayout {
+                    spacing: 4px;
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        model: root.project-options;
+                        enabled: root.project-options.length > 0;
+                        current-index <=> root.project-index;
+                        selected(v) => { root.project-activated(self.current-index); }
+                    }
+                    LabeledIconButton {
+                        glyph: @image-url("icons/more-horizontal.svg");
+                        label: @tr("Manage");
+                        clicked => { root.manage(); }
+                    }
                 }
-                Button { text: @tr("Manage"); clicked => { root.manage(); } }
             }
             HorizontalLayout {
                 spacing: 4px;
@@ -153,8 +168,12 @@ export component Sidebar inherits Rectangle {
                     current-index <=> root.env-active-index;
                     selected(v) => { root.env-activated(self.current-index); }
                 }
-                // Not "Manage": that name is the project menu one row above.
-                Button { text: @tr("Environments"); enabled: root.has-selection; clicked => { root.manage-envs(); } }
+                LabeledIconButton {
+                    glyph: @image-url("icons/more-horizontal.svg");
+                    label: @tr("Environments");
+                    enabled: root.has-selection;
+                    clicked => { root.manage-envs(); }
+                }
             }
             HorizontalLayout {
                 spacing: 4px;
@@ -187,9 +206,35 @@ export component Sidebar inherits Rectangle {
                 VerticalLayout {
                     alignment: start;
                     spacing: 2px;
-                    for row in root.rows: Rectangle {
+                    for row in root.rows: row-item := Rectangle {
                         property <bool> preview-menu: root.preview-folder-menu && row.kind == 1 && row.folder == 0;
+                        property <bool> menu-from-keyboard: false;
+                        property <int> menu-trigger: root.context-menu-trigger;
+                        property <int> menu-choice: 0;
+                        function open-row-menu(from-keyboard: bool) {
+                            self.menu-from-keyboard = from-keyboard;
+                            self.menu-choice = 0;
+                            row-menu.show();
+                        }
+                        function activate-menu-choice(choice: int) {
+                            row-menu.close();
+                            keys.focus();
+                            if row.kind == 1 {
+                                if choice == 0 { root.new-request(); }
+                                else if choice == 1 { root.new-folder(); }
+                                else if choice == 2 { root.rename(); }
+                                else { root.delete(); }
+                            } else if row.kind == 2 {
+                                if choice == 0 { root.duplicate(); }
+                                else if choice == 1 { root.rename(); }
+                                else { root.delete(); }
+                            } else if choice == 0 { root.rename(); }
+                            else { root.delete(); }
+                        }
                         changed preview-menu => { if self.preview-menu { row-menu.show(); } }
+                        changed menu-trigger => {
+                            if row.selected { self.open-row-menu(true); }
+                        }
                         height: 28px;
                         border-radius: 4px;
                         background: row.selected ? Family.selected : touch.has-hover ? Palette.foreground.with-alpha(0.06) : transparent;
@@ -208,34 +253,73 @@ export component Sidebar inherits Rectangle {
                                     root.select(row.project, row.folder, row.request);
                                     keys.focus();
                                     if e.button == PointerEventButton.right {
-                                        row-menu.show();
+                                        row-item.open-row-menu(false);
                                     }
                                 }
                             }
                         }
                         row-menu := PopupWindow {
-                            x: touch.mouse-x;
-                            y: touch.mouse-y;
+                            forward-focus: menu-keys;
+                            x: menu-from-keyboard ? 12px : touch.mouse-x;
+                            y: menu-from-keyboard ? parent.height : touch.mouse-y;
                             width: 150px;
-                            height: row.kind == 1 ? 130px : 66px;
+                            height: row.kind == 1 ? 130px : row.kind == 2 ? 96px : 66px;
                             Rectangle {
                                 background: Palette.background;
                                 border-color: Palette.border;
                                 border-width: 1px;
                                 border-radius: 4px;
-                                VerticalLayout {
-                                    padding: 2px;
-                                    spacing: 2px;
-                                    if row.kind == 1: MenuEntry {
-                                        label: @tr("New request");
-                                        activated => { root.new-request(); }
+                                menu-keys := FocusScope {
+                                    key-pressed(event) => {
+                                        let count = row.kind == 1 ? 4 : row.kind == 2 ? 3 : 2;
+                                        if event.text == Key.UpArrow {
+                                            row-item.menu-choice = Math.mod(row-item.menu-choice + count - 1, count);
+                                            return accept;
+                                        }
+                                        if event.text == Key.DownArrow {
+                                            row-item.menu-choice = Math.mod(row-item.menu-choice + 1, count);
+                                            return accept;
+                                        }
+                                        if event.text == Key.Return {
+                                            row-item.activate-menu-choice(row-item.menu-choice);
+                                            return accept;
+                                        }
+                                        if event.text == Key.Escape {
+                                            row-menu.close();
+                                            keys.focus();
+                                            return accept;
+                                        }
+                                        return reject;
                                     }
-                                    if row.kind == 1: MenuEntry {
-                                        label: @tr("New folder");
-                                        activated => { root.new-folder(); }
+                                    VerticalLayout {
+                                        padding: 2px;
+                                        spacing: 2px;
+                                        if row.kind == 1: MenuEntry {
+                                            label: @tr("New request");
+                                            selected: row-item.menu-choice == 0;
+                                            activated => { row-item.activate-menu-choice(0); }
+                                        }
+                                        if row.kind == 1: MenuEntry {
+                                            label: @tr("New folder");
+                                            selected: row-item.menu-choice == 1;
+                                            activated => { row-item.activate-menu-choice(1); }
+                                        }
+                                        if row.kind == 2: MenuEntry {
+                                            label: @tr("Duplicate");
+                                            selected: row-item.menu-choice == 0;
+                                            activated => { row-item.activate-menu-choice(0); }
+                                        }
+                                        MenuEntry {
+                                            label: @tr("Rename (F2)");
+                                            selected: row-item.menu-choice == (row.kind == 1 ? 2 : row.kind == 2 ? 1 : 0);
+                                            activated => { row-item.activate-menu-choice(row.kind == 1 ? 2 : row.kind == 2 ? 1 : 0); }
+                                        }
+                                        MenuEntry {
+                                            label: @tr("Delete");
+                                            selected: row-item.menu-choice == (row.kind == 1 ? 3 : row.kind == 2 ? 2 : 1);
+                                            activated => { row-item.activate-menu-choice(row.kind == 1 ? 3 : row.kind == 2 ? 2 : 1); }
+                                        }
                                     }
-                                    MenuEntry { label: @tr("Rename (F2)"); activated => { root.rename(); } }
-                                    MenuEntry { label: @tr("Delete"); activated => { root.delete(); } }
                                 }
                             }
                         }

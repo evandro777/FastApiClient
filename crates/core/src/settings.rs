@@ -24,6 +24,8 @@ pub struct Settings {
     pub last_request: Option<usize>,
     /// Show JSON/XML responses re-indented as soon as they arrive.
     pub auto_beautify: bool,
+    /// Spaces inserted for indentation in editors and request formatting.
+    pub indent_spaces: u8,
     /// "" follows the system's light or dark mode; otherwise "light" or "dark".
     pub theme: String,
     pub sidebar_width: f32,
@@ -40,6 +42,7 @@ impl Default for Settings {
             last_folder: None,
             last_request: None,
             auto_beautify: true,
+            indent_spaces: 4,
             theme: String::new(),
             sidebar_width: 300.0,
             request_split: 0.5,
@@ -83,6 +86,9 @@ impl Settings {
         if !self.request_split.is_finite() || self.request_split <= 0.0 || self.request_split >= 1.0 {
             self.request_split = 0.5;
         }
+        if !matches!(self.indent_spaces, 2 | 4) {
+            self.indent_spaces = 4;
+        }
     }
 
     /// Atomic write so a crash can never leave a half-written file. Failures are reported on stderr;
@@ -115,6 +121,28 @@ mod tests {
         assert!(old.auto_beautify);
         let off: Settings = toml::from_str("auto_beautify = false").unwrap();
         assert!(!off.auto_beautify);
+    }
+
+    #[test]
+    fn indent_spaces_defaults_to_four_and_roundtrips_both_choices() {
+        assert_eq!(parse("width = 700").unwrap().indent_spaces, 4);
+        for spaces in [2, 4] {
+            let settings = Settings {
+                indent_spaces: spaces,
+                ..Settings::default()
+            };
+            let loaded = parse(&toml::to_string(&settings).unwrap()).unwrap();
+            assert_eq!(loaded.indent_spaces, spaces);
+        }
+    }
+
+    #[test]
+    fn invalid_indent_spaces_fall_back_to_four() {
+        for spaces in [0, 1, 3, 5, 8] {
+            let mut settings = parse(&format!("indent_spaces = {spaces}")).unwrap();
+            settings.normalize();
+            assert_eq!(settings.indent_spaces, 4);
+        }
     }
 
     #[test]

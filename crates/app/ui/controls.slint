@@ -93,14 +93,16 @@ export component TabBar inherits Rectangle {
 // A borderless square button that holds a drawn icon (`@children`). Quiet until hovered.
 component GlyphButton inherits Rectangle {
     in property <string> label;
+    in property <bool> enabled: true;
     callback clicked();
     width: 28px;
     height: 28px;
     border-radius: Family.control-radius;
-    background: touch.has-hover ? Palette.foreground.with-alpha(0.1) : fs.has-focus ? Palette.foreground.with-alpha(0.06) : transparent;
+    opacity: root.enabled ? 1 : 0.4;
+    background: root.enabled && touch.has-hover ? Palette.foreground.with-alpha(0.1) : fs.has-focus ? Palette.foreground.with-alpha(0.06) : transparent;
     accessible-role: button;
     accessible-label: root.label;
-    accessible-action-default => { root.clicked(); }
+    accessible-action-default => { if root.enabled { root.clicked(); } }
     // Reachable with Tab, pressed with Space or Enter, like the Fluent Button it replaces.
     if fs.has-focus: Rectangle {
         x: -2px;
@@ -112,6 +114,7 @@ component GlyphButton inherits Rectangle {
         border-radius: Family.control-radius + 2px;
     }
     fs := FocusScope {
+        enabled: root.enabled;
         key-pressed(event) => {
             if event.text == Key.Return || event.text == " " {
                 root.clicked();
@@ -119,7 +122,7 @@ component GlyphButton inherits Rectangle {
             }
             return reject;
         }
-        touch := TouchArea { mouse-cursor: pointer; clicked => { fs.focus(); root.clicked(); } }
+        touch := TouchArea { enabled: root.enabled; mouse-cursor: pointer; clicked => { fs.focus(); root.clicked(); } }
     }
     @children
 }
@@ -286,6 +289,20 @@ export component IconButton inherits Rectangle {
         }
         touch := TouchArea { mouse-cursor: pointer; clicked => { fs.focus(); root.clicked(); } }
     }
+}
+
+export component LabeledIconButton inherits GlyphButton {
+    in property <image> glyph;
+    width: Family.control-height;
+    height: Family.control-height;
+    Icon {
+        source: root.glyph;
+        width: 16px;
+        height: 16px;
+        x: (parent.width - self.width) / 2;
+        y: (parent.height - self.height) / 2;
+    }
+    Tooltip { text: @markdown("\{root.label}"); }
 }
 
 // Progress of a job, 0 to 1. Drawn by hand, in the info colour: Fluent's bar takes the accent, which is green on Mint
