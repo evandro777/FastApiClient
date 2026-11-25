@@ -30,6 +30,10 @@ export component EnvEditor inherits Rectangle {
                 root.dismiss();
                 return accept;
             }
+            if event.text == Key.Return && event.modifiers.control {
+                if root.dirty && root.error == "" { root.save(root.text); }
+                return accept;
+            }
             return reject;
         }
         Rectangle {
