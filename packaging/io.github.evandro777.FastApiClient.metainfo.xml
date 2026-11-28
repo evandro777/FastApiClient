@@ -1,50 +1,63 @@
 <?xml version="1.0" encoding="UTF-8"?>
 <component type="desktop-application">
-  <id>io.github.evandro777.FastApiClient</id>
-  <name>FastApiClient</name>
-  <summary>Light and fast REST API client</summary>
-  <metadata_license>FSFAP</metadata_license>
-  <project_license>GPL-3.0-or-later</project_license>
-  <developer id="io.github.evandro777">
-    <name translatable="no">evandro777</name>
-  </developer>
-  <url type="homepage">https://github.com/evandro777/FastApiClient</url>
-  <description>
-    <p>FastApiClient is a light and fast REST API client for Linux. It starts quickly, uses little memory and keeps your requests in plain files.</p>
-    <ul>
-      <li>Projects with nested folders; headers and auth are inherited down to each request</li>
-      <li>Environments and variables, with autocomplete after {{</li>
-      <li>Chain requests: take a token from another request's response and reuse it</li>
-      <li>Response panel with JSON and XML beautify, search, headers and the request actually sent</li>
-      <li>Import Insomnia v5 exports; export projects as JSON</li>
-    </ul>
-  </description>
-  <screenshots>
-    <screenshot type="default">
-      <image>https://raw.githubusercontent.com/evandro777/FastApiClient/master/docs/screenshots/main.png</image>
-    </screenshot>
-  </screenshots>
-  <launchable type="desktop-id">io.github.evandro777.FastApiClient.desktop</launchable>
-  <content_rating type="oars-1.1"/>
-  <releases>
-    <release version="0.3.1" date="2026-11-22">
-      <description>
-        <p>Errors are now visible; exports hide more secrets; Send code reorganised.</p>
-      </description>
-    </release>
-    <release version="0.3.0" date="2026-11-21">
-      <description>
-        <p>Updated the UI toolkit to Slint 1.19: faster start, and fewer redundant redraws on X11.</p>
-        <p>Selecting very long single lines in the editors now uses the normal selection highlight.</p>
-        <p>The Flatpak now builds on Freedesktop runtime 26.08.</p>
-      </description>
-    </release>
-    <release version="0.2.1" date="2026-11-19">
-      <description>
-        <p>Projects, folders, environments, variables, response chaining and Insomnia v5 import.</p>
-        <p>Functions: $request, $date, $prompt</p>
-        <p>Add active request progress and cancellation support</p>
-      </description>
-    </release>
-  </releases>
+    <id>io.github.evandro777.FastApiClient</id>
+    <name>FastApiClient</name>
+    <summary>Light and fast REST API client</summary>
+    <metadata_license>FSFAP</metadata_license>
+    <project_license>GPL-3.0-or-later</project_license>
+    <developer id="io.github.evandro777">
+        <name translatable="no">evandro777</name>
+    </developer>
+    <url type="homepage">https://github.com/evandro777/FastApiClient</url>
+    <description>
+        <p>FastApiClient is a light and fast REST API client for Linux. It starts quickly, uses little memory and keeps your requests in plain files.</p>
+        <ul>
+            <li>Projects with nested folders; headers and auth are inherited down to each request</li>
+            <li>Environments and variables, with autocomplete after {{</li>
+            <li>Chain requests: take a token from another request's response and reuse it</li>
+            <li>Response panel with JSON and XML beautify, search, headers and the request actually sent</li>
+            <li>Import Insomnia v5 exports; export projects as JSON</li>
+        </ul>
+    </description>
+    <screenshots>
+        <screenshot type="default">
+            <image>https://raw.githubusercontent.com/evandro777/FastApiClient/master/docs/screenshots/main.png</image>
+        </screenshot>
+    </screenshots>
+    <launchable type="desktop-id">io.github.evandro777.FastApiClient.desktop</launchable>
+    <content_rating type="oars-1.1"/>
+    <releases>
+        <release version="0.3.2" date="2026-11-28">
+            <description>
+                <p>Features and fixes:</p>
+                <ul>
+                    <li>Duplicate requests from the sidebar and choose 2- or 4-space indentation for editing and formatting request bodies.</li>
+                    <li>Write and keep comments in environment JSON. Press Ctrl+/ to toggle comments in environments and JSON request bodies, or Ctrl+Enter to save an environment. Undo history stays with the editor you’re using.</li>
+                    <li>See why a request stopped, including when it needed input after you switched requests. Project load, settings save, and external editor errors now appear in the app.</li>
+                    <li>HTTPS uses the system certificate store in AppImage and native builds. Flatpak uses its runtime’s certificate store. Resize cursors now follow the desktop theme in Flatpak.</li>
+                    <li>Exports without values now also clear common credential fields in headers, query parameters, and forms. Insomnia imports report unsupported authentication settings.</li>
+                    <li>Tagged releases now require passing CI, and AppImage build tools are verified with SHA-256 checksums.</li>
+                </ul>
+            </description>
+        </release>
+        <release version="0.3.1" date="2026-11-22">
+            <description>
+                <p>Errors are now visible; exports hide more secrets; Send code reorganised.</p>
+            </description>
+        </release>
+        <release version="0.3.0" date="2026-11-21">
+            <description>
+                <p>Updated the UI toolkit to Slint 1.19: faster start, and fewer redundant redraws on X11.</p>
+                <p>Selecting very long single lines in the editors now uses the normal selection highlight.</p>
+                <p>The Flatpak now builds on Freedesktop runtime 26.08.</p>
+            </description>
+        </release>
+        <release version="0.2.1" date="2026-11-19">
+            <description>
+                <p>Projects, folders, environments, variables, response chaining and Insomnia v5 import.</p>
+                <p>Functions: $request, $date, $prompt</p>
+                <p>Add active request progress and cancellation support</p>
+            </description>
+        </release>
+    </releases>
 </component>
