@@ -360,6 +360,7 @@ impl Workspace {
         p.environments.push(Environment {
             name: name.clone(),
             values: serde_json::json!({}),
+            source: String::new(),
         });
         p.active_env = name;
         Some(project)
@@ -407,18 +408,26 @@ impl Workspace {
         Some(project)
     }
 
-    pub fn env_text(&self, index: usize) -> Option<String> {
-        Some(self.projects.get(self.sel?.project)?.environments.get(index)?.pretty())
+    pub fn env_text(&self, index: usize, spaces: usize) -> Option<String> {
+        Some(
+            self.projects
+                .get(self.sel?.project)?
+                .environments
+                .get(index)?
+                .text(spaces),
+        )
     }
 
-    /// Returns the project to save, or `None` when the values did not change.
-    pub fn set_env_values(&mut self, index: usize, values: serde_json::Value) -> Option<usize> {
+    /// `values` is `text` parsed. Returns the project to save, or `None` when neither the values nor the comments
+    /// changed.
+    pub fn set_env_values(&mut self, index: usize, values: serde_json::Value, text: &str) -> Option<usize> {
         let project = self.sel?.project;
         let env = self.projects.get_mut(project)?.environments.get_mut(index)?;
-        if env.values == values {
+        let source = Environment::commented_source(text);
+        if env.values == values && env.source == source {
             return None;
         }
-        env.values = values;
+        (env.values, env.source) = (values, source);
         Some(project)
     }
 
@@ -818,9 +827,21 @@ mod tests {
     fn environment_values_feed_the_request() {
         let mut ws = sample();
         ws.add_env("Local");
-        assert_eq!(ws.set_env_values(0, serde_json::json!({"host": "h"})), Some(0));
-        assert_eq!(ws.set_env_values(0, serde_json::json!({"host": "h"})), None);
-        assert!(ws.env_text(0).unwrap().contains("\"host\": \"h\""));
+        let plain = r#"{"host": "h"}"#;
+        assert_eq!(ws.set_env_values(0, serde_json::json!({"host": "h"}), plain), Some(0));
+        assert_eq!(ws.set_env_values(0, serde_json::json!({"host": "h"}), plain), None);
+        assert!(ws.env_text(0, 2).unwrap().contains("\n  \"host\": \"h\""));
+        // A comment alone is a change, and comes back as typed.
+        let commented = "{\n // \"token\": \"t\",\n \"host\": \"h\"\n}";
+        assert_eq!(
+            ws.set_env_values(0, Environment::parse(commented).unwrap(), commented),
+            Some(0)
+        );
+        assert_eq!(ws.env_text(0, 4).unwrap(), commented);
+        // Values edited by hand in the file win over a stale comment text.
+        let mut stale = ws.projects[0].environments[0].clone();
+        stale.values = serde_json::json!({"host": "other"});
+        assert!(stale.text(4).contains("other"));
         let (project, _, _) = ws.request_parts().unwrap();
         assert_eq!(project.active_values()["host"], "h");
     }

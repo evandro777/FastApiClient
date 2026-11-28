@@ -6,6 +6,8 @@ export component Prompt inherits Rectangle {
     in property <string> title;
     in property <string> message;
     in property <bool> with-input: false;
+    // Without it, Enter only works on the button that has the focus.
+    in property <bool> enter-confirms: true;
     in property <string> confirm-label;
     in-out property <string> text;
     callback confirmed(string);
@@ -22,7 +24,8 @@ export component Prompt inherits Rectangle {
                 root.dismiss();
                 return accept;
             }
-            if event.text == Key.Return && !root.with-input {
+            // Ctrl+Enter is the Send shortcut, never an answer.
+            if event.text == Key.Return && !root.with-input && root.enter-confirms && !event.modifiers.control {
                 root.confirmed("");
                 return accept;
             }

@@ -55,35 +55,42 @@ fn strip_secrets(auth: &mut Auth) {
     }
 }
 
-/// Blanks the value of headers that usually carry credentials (`Authorization`, `X-API-Key`, cookies...).
-fn strip_header_secrets(headers: &mut [KeyValue]) {
+/// Blanks the value of headers, query parameters and form fields whose name suggests a credential
+/// (`Authorization`, `X-API-Key`, `password`, cookies...).
+fn strip_named_secrets(pairs: &mut [KeyValue]) {
     // Broad on purpose ("auth", "key"): blanking a harmless `Idempotency-Key` is cheaper than leaking `X-Auth`.
     const HINTS: [&str; 6] = ["auth", "cookie", "token", "secret", "password", "key"];
-    for header in headers {
-        let name = header.key.to_ascii_lowercase();
+    for pair in pairs {
+        let name = pair.key.to_ascii_lowercase();
         if HINTS.iter().any(|hint| name.contains(hint)) {
-            header.value.clear();
+            pair.value.clear();
         }
     }
 }
 
-/// Clears environment values, Auth secrets and the values of credential-like headers. Other headers, URLs, queries and
-/// bodies still need review.
+/// Clears environment values, Auth secrets and the values of credential-like headers, query parameters and form fields.
+/// URLs, other fields and text bodies still need review.
 fn without_secrets(project: &Project) -> Project {
     let mut project = project.clone();
     for env in &mut project.environments {
         env.values = blank(&env.values);
+        // The commented text repeats every value, and its comments can hold more.
+        env.source.clear();
     }
     strip_secrets(&mut project.auth);
-    strip_header_secrets(&mut project.headers);
+    strip_named_secrets(&mut project.headers);
     for folder in &mut project.folders {
         strip_secrets(&mut folder.auth);
-        strip_header_secrets(&mut folder.headers);
+        strip_named_secrets(&mut folder.headers);
     }
     let in_folders = project.folders.iter_mut().flat_map(|f| f.requests.iter_mut());
     for request in project.requests.iter_mut().chain(in_folders) {
         strip_secrets(&mut request.auth);
-        strip_header_secrets(&mut request.headers);
+        strip_named_secrets(&mut request.headers);
+        strip_named_secrets(&mut request.query);
+        if let Body::FormUrl(fields) | Body::FormData(fields) = &mut request.body {
+            strip_named_secrets(fields);
+        }
     }
     project
 }
@@ -92,7 +99,7 @@ fn write(envelope: &Envelope) -> String {
     serde_json::to_string_pretty(envelope).expect("a project always serialises")
 }
 
-/// With `include_values` false, removes environment values and Auth secrets only.
+/// With `include_values` false, removes what `without_secrets` lists.
 pub fn export(project: &Project, include_values: bool) -> String {
     write(&Envelope {
         format: FORMAT.into(),
@@ -193,6 +200,7 @@ mod tests {
         p.environments = vec![Environment {
             name: "Prod".into(),
             values: json!({"host": "api.shop.com", "db": {"port": 5432, "tags": ["a"]}}),
+            source: "{\n  // \"token\": \"commented-secret\"\n  \"host\": \"api.shop.com\"\n}".into(),
         }];
         p.active_env = "Prod".into();
         p.folders.push(Folder {
@@ -222,6 +230,8 @@ mod tests {
         p.requests.push(Request {
             name: "root".into(),
             auth: Auth::Bearer("request-token".into()),
+            query: vec![KeyValue::new("api_key", "query-secret")],
+            body: Body::FormUrl(vec![KeyValue::new("password", "form-secret")]),
             ..Request::default()
         });
         p
@@ -253,6 +263,9 @@ mod tests {
             "hdr-secret",
             "xauth-secret",
             "underscore-secret",
+            "query-secret",
+            "form-secret",
+            "commented-secret",
             "shh",
             "\"pw\"",
         ] {

@@ -1,6 +1,7 @@
 //! Advisory checks only: never rewrite the draft or change whether a request can be sent.
 use crate::Validation;
 use fastapiclient_core::http::small_text;
+pub(crate) use fastapiclient_core::model::json_without_comments;
 
 // kind: 0 pending, 1 valid, 2 parser error, 3 template, 4 DTD, 5 comment, 6/7 newline, 8 tab, 9 control, 10 printable, 11 size.
 pub fn check(text: &str, body_type: i32) -> Validation {
@@ -47,49 +48,6 @@ pub fn check(text: &str, body_type: i32) -> Validation {
         Some(error) => result(2, error, 0, 0),
         None => result(1, String::new(), 0, 0),
     }
-}
-
-/// Mask rather than delete comments so parser locations still refer to the draft.
-pub(crate) fn json_without_comments(text: &str) -> Result<String, usize> {
-    let bytes = text.as_bytes();
-    let mut out = bytes.to_vec();
-    let (mut i, mut quoted) = (0, false);
-    while i < bytes.len() {
-        if quoted {
-            match bytes[i] {
-                b'\\' => i += 1,
-                b'"' => quoted = false,
-                _ => {}
-            }
-        } else if bytes[i] == b'"' {
-            quoted = true;
-        } else if bytes[i..].starts_with(b"//") || bytes[i..].starts_with(b"/*") {
-            let start = i;
-            let block = bytes[i + 1] == b'*';
-            i += 2;
-            if block {
-                while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
-                    i += 1;
-                }
-                if i == bytes.len() {
-                    return Err(start);
-                }
-                i += 2;
-            } else {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            for byte in &mut out[start..i] {
-                if !matches!(*byte, b'\n' | b'\r') {
-                    *byte = b' ';
-                }
-            }
-            continue;
-        }
-        i += 1;
-    }
-    Ok(String::from_utf8(out).expect("comments were replaced with ASCII whitespace"))
 }
 
 fn location(text: &str, offset: usize) -> (i32, i32) {

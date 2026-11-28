@@ -22,8 +22,9 @@ pub fn save(project: &Project) -> io::Result<()> {
     save_in(&projects_dir(), project)
 }
 
-/// The projects, and the names of files that exist but could not be read (left in place; the caller tells the user).
-pub fn load_all() -> (Vec<Project>, Vec<String>) {
+/// The projects, the names of files that could not be read (left in place), and the new names of invalid files that
+/// were moved aside. The caller tells the user about both.
+pub fn load_all() -> (Vec<Project>, Vec<String>, Vec<String>) {
     load_all_in(&projects_dir())
 }
 
@@ -40,15 +41,16 @@ fn save_in(dir: &Path, project: &Project) -> io::Result<()> {
     write_atomic(&dir.join(format!("{}.json", project.id)), &text)
 }
 
-/// Sorted by name. An unreadable file is renamed to `.bad` (never overwritten, never silently dropped) and skipped.
-fn load_all_in(dir: &Path) -> (Vec<Project>, Vec<String>) {
+/// Sorted by name. An invalid file is renamed to `.bad` (never overwritten, never silently dropped) and skipped.
+fn load_all_in(dir: &Path) -> (Vec<Project>, Vec<String>, Vec<String>) {
     // Projects hold tokens and passwords: a folder made by an older version (0755) is closed to other users now.
     let _ = create_private_dir(dir);
     let Ok(entries) = fs::read_dir(dir) else {
-        return (vec![], vec![]);
+        return (vec![], vec![], vec![]);
     };
     remove_dead_temp_files(dir);
     let mut unreadable = vec![];
+    let mut moved = vec![];
     let mut out: Vec<Project> = entries
         .flatten()
         .map(|e| e.path())
@@ -82,15 +84,21 @@ fn load_all_in(dir: &Path) -> (Vec<Project>, Vec<String>) {
             parsed
                 .inspect_err(|e| {
                     let bad = backup_path(&path);
-                    eprintln!("{} is invalid ({e}); kept as {}", path.display(), bad.display());
-                    let _ = fs::rename(&path, bad);
+                    eprintln!("{} is invalid ({e}); keeping it as {}", path.display(), bad.display());
+                    let name = |p: &Path| p.file_name().unwrap_or_default().to_string_lossy().into_owned();
+                    match fs::rename(&path, &bad) {
+                        Ok(()) => moved.push(name(&bad)),
+                        // Still where it was, which is what the "could not read" message says.
+                        Err(_) => unreadable.push(name(&path)),
+                    }
                 })
                 .ok()
         })
         .collect();
     out.sort_by_key(|p| p.name.to_lowercase());
     unreadable.sort();
-    (out, unreadable)
+    moved.sort();
+    (out, unreadable, moved)
 }
 
 /// `<name>.<pid>.tmp` is left by a process that died between write and rename; one whose process still runs is a
@@ -152,6 +160,7 @@ mod tests {
             .map(|(i, name)| crate::model::Environment {
                 name: (*name).into(),
                 values: serde_json::json!({"id": i}),
+                ..Default::default()
             })
             .collect();
         p.active_env = "Shared".into();
@@ -175,7 +184,12 @@ mod tests {
         let dir = temp_dir();
         save_in(&dir, &Project::new("ok")).unwrap();
         fs::write(dir.join("broken.json"), "{not json").unwrap();
-        assert_eq!(load_all_in(&dir).0.len(), 1);
+        let (projects, unreadable, moved) = load_all_in(&dir);
+        assert_eq!((projects.len(), unreadable.len(), moved.len()), (1, 0, 1));
+        assert!(
+            moved[0].starts_with("broken.json.bad.") && dir.join(&moved[0]).exists(),
+            "reported so the app can tell the user"
+        );
         let kept = |dir: &Path| {
             fs::read_dir(dir)
                 .unwrap()
@@ -195,8 +209,8 @@ mod tests {
         let dir = temp_dir();
         // A directory named like a project fails to read, as a permission or I/O error would.
         fs::create_dir(dir.join("x.json")).unwrap();
-        let (projects, unreadable) = load_all_in(&dir);
-        assert!(projects.is_empty());
+        let (projects, unreadable, moved) = load_all_in(&dir);
+        assert!(projects.is_empty() && moved.is_empty());
         assert_eq!(unreadable, ["x.json"], "reported so the app can tell the user");
         assert!(dir.join("x.json").exists());
         fs::remove_dir_all(dir).unwrap();

@@ -76,6 +76,19 @@ def click(caption, button="1", menu=False):
     time.sleep(0.2)
 
 
+def click_manage():
+    # The Manage button is an icon, so OCR cannot name it: it is the rightmost ink of the sidebar on the project's row.
+    rows, image = words()
+    name = next(row for row in rows if row["text"] == "Creation")
+    workspace = int(next(row for row in rows if row["text"] == "Params")["left"])
+    y = int(name["top"]) + int(name["height"]) // 2
+    ink = [x for x in range(int(name["left"]), workspace - 20) for dy in range(-4, 5)
+           if sum(image.getpixel((x, y + dy))) < 300]
+    assert ink, "No Manage icon"
+    run("xdotool", "mousemove", "--window", window, str(max(ink) - 4), str(y), "click", "1")
+    time.sleep(0.2)
+
+
 def saved():
     time.sleep(1.1)  # include the normal autosave when comparing persisted state
     return json.loads(project.read_text())
@@ -160,7 +173,7 @@ try:
     assert len(state["requests"]) == 2 and state["requests"][-1]["name"] == "New request"
     assert state["requests"][0]["url"] == "https://example.com/edited"
     # Sidebar folder creation at project level: switch to Global config via Manage.
-    click("Manage")
+    click_manage()
     click("Global")
     open_create(True)
     keys("Return")

@@ -134,6 +134,11 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
     assert_eq!(ui.get_error_kind(), -1);
 
     ui.invoke_select(0, -1, 0);
+    assert_eq!(
+        ui.get_error_kind(),
+        11,
+        "a question that was never shown must be reported"
+    );
     ui.invoke_send();
     pump(&|| ui.get_prompt_open());
     let generation = c.generation.load(Ordering::SeqCst);
@@ -196,6 +201,7 @@ pub fn request_switch_keeps_responses(events: &Receiver<Box<dyn FnOnce() + Send>
     project.environments = vec![Environment {
         name: "Local".into(),
         values: serde_json::json!({"host":"localhost"}),
+        ..Default::default()
     }];
     project.active_env = "Local".into();
     project.requests = [url_a, url_b]
@@ -275,6 +281,81 @@ pub fn request_switch_keeps_responses(events: &Receiver<Box<dyn FnOnce() + Send>
     );
     server_a.join().unwrap();
     server_b.join().unwrap();
+
+    // A Send that needs a slow dependency, while the user does other things.
+    let (url_token, accepted_token, release_token, server_token) = start_server(r#"{"id":"T"}"#);
+    let request = |name: &str, url: &str| fastapiclient_core::model::Request {
+        name: name.into(),
+        url: url.into(),
+        ..Default::default()
+    };
+    let mut project = Project::new("Background");
+    project.requests = vec![
+        request("Needs", "http://localhost:9/{{ $response('Token', '$.id') }}"),
+        request("Token", &url_token),
+        request("Other", "http://localhost:9"),
+    ];
+    let needs = RequestKey {
+        project: project.id.clone(),
+        folder: None,
+        request: 0,
+    };
+    c.app.borrow_mut().ws = Workspace::new(vec![project]);
+    ui.invoke_select(0, -1, 0);
+    ui.invoke_send();
+    accepted_token
+        .recv_timeout(Duration::from_secs(10))
+        .expect("dependency started");
+    ui.invoke_new_request("Added".into());
+    assert!(
+        c.send_state.lock().unwrap().sends.contains_key(&needs),
+        "creating a request cancelled a running Send"
+    );
+    ui.invoke_select(0, -1, 2);
+    ui.set_url("http://localhost:9/edited".into());
+    flush(&ui, &c);
+    release_token.send(()).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while c.send_state.lock().unwrap().sends.contains_key(&needs) {
+        events
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .expect("stopped Send completion")();
+    }
+    server_token.join().unwrap();
+    assert_eq!(ui.get_error_kind(), -1, "another request's outcome was shown here");
+    ui.invoke_select(0, -1, 0);
+    assert_eq!(ui.get_error_kind(), 10, "the stopped Send was not reported");
+    assert!(!ui.get_has_response());
+    ui.invoke_new_folder("Later".into());
+    ui.invoke_select(0, -1, 0);
+    assert_eq!(
+        ui.get_error_kind(),
+        10,
+        "creating a folder forgot the request's outcome"
+    );
+
+    ui.set_transfer_include(true);
+    ui.invoke_transfer_prepare(0);
+    assert!(
+        !ui.get_transfer_include(),
+        "an export carried over the choice to include secrets"
+    );
+
+    let editing = ui.global::<crate::CodeEditing>();
+    editing.invoke_undo_push(0, "another request's body".into(), 0, 0);
+    ui.invoke_select(0, -1, 2);
+    assert_eq!(
+        editing.invoke_undo_pop(0).anchor,
+        -1,
+        "undo carried over to another request"
+    );
+    editing.invoke_undo_push(2, "another environment".into(), 0, 0);
+    ui.invoke_manage_envs();
+    assert_eq!(
+        editing.invoke_undo_pop(2).anchor,
+        -1,
+        "undo carried over to another environment"
+    );
 }
 
 fn environment_changes(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() + Send>>) {
@@ -291,6 +372,7 @@ fn environment_changes(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() + 
         .map(|name| Environment {
             name: name.into(),
             values: serde_json::json!({"host":"unused"}),
+            ..Default::default()
         })
         .into();
     project.active_env = "Development".into();
@@ -332,6 +414,17 @@ fn environment_changes(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() + 
         .recv_timeout(Duration::from_secs(10))
         .expect("cancelled response")();
     assert!(!ui.get_has_response(), "old environment's response was published");
+
+    // A comment changes no value: nothing is cancelled or forgotten, and the comment is kept.
+    let values = c.app.borrow().ws.projects[0].environments[1].values.clone();
+    let commented = format!("// note\n{values}");
+    ui.set_has_response(true);
+    let started = c.generation.load(Ordering::SeqCst);
+    ui.set_env_edit_index(1);
+    ui.invoke_env_save(commented.as_str().into());
+    assert_eq!(c.generation.load(Ordering::SeqCst), started);
+    assert!(ui.get_has_response());
+    assert_eq!(ui.get_env_text(), commented.as_str());
 
     ui.set_has_response(true);
     let started = c.generation.load(Ordering::SeqCst);

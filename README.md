@@ -17,7 +17,8 @@ Landing page: <https://evandro777.github.io/FastApiClient/> (published by the Fl
 
 - **Build and organize requests.** Create projects and nested folders, then add requests with a method, URL, query parameters, headers, authentication and a body. Select a request to duplicate it from its row action. Shared headers and authentication can be set for a project or folder.
 - **Reuse values.** Define variables in environments and use them across requests. Requests can use dates, ask for input while sending, or take values from another request's JSON response, which supports common token and dependent-request workflows.
-- **Edit and inspect data.** Edit JSON and XML with syntax colors, validation and formatting. Choose 2 or 4 spaces for editor indentation and request formatting. View responses as received or in a formatted view, inspect response headers and the request that was sent, and search or copy response text. Recent responses remain available as you move between requests during the session.
+- **Edit and inspect data.** Edit JSON and XML with syntax colors, validation and formatting. Choose 2 or 4 spaces for editor indentation and request formatting. Press Ctrl+/ (or use the right-click menu) to comment or uncomment lines in JSON bodies and environments. View responses as received or in a formatted view, inspect response headers and the request that was sent, and search or copy response text. Recent responses remain available as you move between requests during the session.
+- **HTTPS.** In the AppImage and in builds of your own, certificates are checked against the system's certificate authorities, so a company or `mkcert` authority installed there works. The Flatpak does not see authorities you installed: see [Flatpak and your own certificate authority](#flatpak-and-your-own-certificate-authority).
 - **Import and export.** Import projects from FastApiClient files or Insomnia v5 exports, and export projects to files. Review exported data before sharing because it may contain credentials.
 - **Linux desktop app.** English and Portuguese interface, light and dark themes, and a resizable one-window layout.
 
@@ -45,6 +46,18 @@ flatpak install --system fastapiclient io.github.evandro777.FastApiClient
 ```
 
 The Flatpak has network access (to send requests) and access to your home folder (so a typed file path, for a file body or an import or export, opens as it does in the AppImage). Tighten it with `flatpak override --user --nofilesystem=home io.github.evandro777.FastApiClient`; then use **Browse…**, which goes through the file portal.
+
+#### Flatpak and your own certificate authority
+
+The sandbox has only the public authorities of its runtime. To add yours (installed on a Debian, Ubuntu or Mint host), copy the host's list, which includes it, into the app's own folder (readable even without home access) and point the app at the copy:
+
+```bash
+mkdir -p ~/.var/app/io.github.evandro777.FastApiClient
+cp /etc/ssl/certs/ca-certificates.crt ~/.var/app/io.github.evandro777.FastApiClient/ca.pem
+flatpak override --user --env=SSL_CERT_FILE="$HOME/.var/app/io.github.evandro777.FastApiClient/ca.pem" io.github.evandro777.FastApiClient
+```
+
+The copy replaces the runtime's list and does not update itself: copy it again when your authorities change. To go back, run `flatpak override --user --unset-env=SSL_CERT_FILE io.github.evandro777.FastApiClient`. If the file is missing or empty, every HTTPS request fails with "No CA certificates were loaded".
 
 **`--system` vs `--user` matters for updates.** Linux Mint's Update Manager (and probably other software centres) only looks at *system-wide* Flatpaks; With `--user`, update by hand: `flatpak update --user`.
 

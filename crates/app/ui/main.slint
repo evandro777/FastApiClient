@@ -62,6 +62,8 @@ export global Tr {
         if kind == 16 { return @tr("Import stopped: GLOBAL_HEADERS differ between environments. Use shared header templates with environment variables before importing."); }
         if kind == 1 { return @tr("Saved to {}", detail); }
         if kind == 2 { return @tr("Imported the project \"{}\".", detail); }
+        if kind == 17 { return @tr("Imported the project \"{}\". 1 login uses a type that is not supported and was set to \"None\": check the Auth tab.", detail); }
+        if kind == 18 { return @tr("Imported the project \"{}\". {} logins use types that are not supported and were set to \"None\": check the Auth tab.", detail, count); }
         if kind == 3 { return @tr("Enter the path of a file."); }
         if kind == 13 { return @tr("Saved {} files to {}", count, detail); }
         if kind == 14 { return @tr("A file named {} already exists in that folder. Nothing was saved.", detail); }
@@ -94,6 +96,8 @@ export global Tr {
     // `kind` is the failure the core reported; `detail` is the header name, file path or network message.
     // `extra` is the name of the request a `$response` needed (kinds 6 and 7).
     public pure function error(kind: int, detail: string, extra: string) -> string {
+        if kind == 10 { return @tr("Send stopped because the project changed while it ran. Send again."); }
+        if kind == 11 { return @tr("Send stopped: it needed your answer while another request was open. Send again."); }
         if kind == 9 { return @tr("Response dependencies exceed the cache limit."); }
         if kind == 8 { return @tr("The request \"{}\" that this one needs did not return a complete JSON response.", extra); }
         if kind == 0 { return @tr("The URL is not valid."); }
@@ -214,6 +218,11 @@ export component Main inherits Window {
     in property <string> delete-error;
     // Names of project files that exist but could not be read (see store::load_all).
     in property <string> load-error;
+    // New names of invalid project files that were moved aside, and the folder they are in.
+    in property <string> moved-files;
+    in property <string> projects-folder;
+    in property <string> open-error;
+    in property <string> settings-error;
     in-out property <bool> prompt-open: false;
     // 0 rename the selection, 1 delete it, 2 new environment, 3 rename environment, 4 delete environment, 5 new
     // project, 6 rename project, 7 delete project, 8 confirm sending a file, 9 Send prompt, 10 new folder, 11 new request
@@ -464,6 +473,21 @@ export component Main inherits Window {
             }
             if root.load-error != "": Text {
                 text: @tr("Could not read: {}. The files were left where they are, so nothing was lost. Fix their permissions and restart the app.", root.load-error);
+                color: Family.danger;
+                wrap: word-wrap;
+            }
+            if root.moved-files != "": Text {
+                text: @tr("Damaged or badly named project files were not opened. Nothing was deleted: they were renamed to {} in {}.", root.moved-files, root.projects-folder);
+                color: Family.danger;
+                wrap: word-wrap;
+            }
+            if root.open-error != "": Text {
+                text: @tr("Could not open the response in an editor: {}", root.open-error);
+                color: Family.danger;
+                wrap: word-wrap;
+            }
+            if root.settings-error != "": Text {
+                text: @tr("Could not save your preferences: {}", root.settings-error);
                 color: Family.danger;
                 wrap: word-wrap;
             }
@@ -973,7 +997,8 @@ export component Main inherits Window {
         export-rows: root.export-rows;
         selected: root.transfer-selected;
         message: root.transfer-kind < 0 ? "" : Tr.transfer-message(root.transfer-kind, root.transfer-detail, root.transfer-count);
-        ok: root.transfer-kind == 1 || root.transfer-kind == 2 || root.transfer-kind == 12 || root.transfer-kind == 13;
+        ok: root.transfer-kind == 1 || root.transfer-kind == 2 || root.transfer-kind == 12 || root.transfer-kind == 13
+            || root.transfer-kind == 17 || root.transfer-kind == 18;
         picking: root.transfer-picking;
         toggled(i, on) => { root.export-toggled(i, on); }
         browse => { root.transfer-browse(); }
@@ -986,6 +1011,8 @@ export component Main inherits Window {
         height: root.height;
         with-input: root.prompt-kind == 0 || root.prompt-kind == 2 || root.prompt-kind == 3 || root.prompt-kind == 5 || root.prompt-kind == 12
             || root.prompt-kind == 6 || root.prompt-kind == 9 || root.prompt-kind == 10 || root.prompt-kind == 11;
+        // Uploading a file needs a deliberate choice: a repeated or held Enter that started the Send must not approve it.
+        enter-confirms: root.prompt-kind != 8;
         title: root.prompt-kind == 9 ? root.send-prompt-title : root.prompt-title(root.prompt-kind);
         message: root.prompt-kind == 9 ? root.send-prompt-description : root.prompt-message(root.prompt-kind);
         confirm-label: root.prompt-kind == 9 ? @tr("OK") : root.prompt-confirm(root.prompt-kind);

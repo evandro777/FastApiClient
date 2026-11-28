@@ -143,18 +143,23 @@ fn main() {
     if !fixture_run {
         external::remove_old_responses();
     }
-    let (ws, persist, unreadable) = match fixture_mode {
+    let (ws, persist, unreadable, moved) = match fixture_mode {
         // With fixtures nothing is read, saved or sent, so the real system is never touched.
-        Some(mode) => (fixtures::workspace(mode), false, vec![]),
+        Some(mode) => (fixtures::workspace(mode), false, vec![], vec![]),
         None => {
-            let (ws, unreadable) = load_workspace(&settings);
-            (ws, true, unreadable)
+            let (ws, unreadable, moved) = load_workspace(&settings);
+            (ws, true, unreadable, moved)
         }
     };
     let ui = Main::new().unwrap();
     // A wrongly owned folder makes every file unreadable: cap the list so the banner stays short.
-    let more = if unreadable.len() > 5 { ", …" } else { "" };
-    ui.set_load_error(format!("{}{more}", unreadable[..unreadable.len().min(5)].join(", ")).into());
+    let short = |names: &[String]| {
+        let more = if names.len() > 5 { ", …" } else { "" };
+        format!("{}{more}", names[..names.len().min(5)].join(", "))
+    };
+    ui.set_load_error(short(&unreadable).into());
+    ui.set_moved_files(short(&moved).into());
+    ui.set_projects_folder(store::projects_dir().display().to_string().into());
     // Take the socket now that the window exists; a later start sends "show" and this window is raised.
     if !fixture_run {
         let weak = ui.as_weak();
@@ -213,10 +218,39 @@ fn main() {
     match std::env::var("FASTAPICLIENT_PAGE").as_deref() {
         Ok("about") => ui.set_about_open(true),
         Ok("menu") => ui.set_menu_open(true),
-        Ok("load-error") if fixture_run => ui.set_load_error("Payments.json, Orders.json".into()),
+        Ok("load-error") if fixture_run => {
+            ui.set_load_error("Payments.json, Orders.json".into());
+            ui.set_moved_files("Users.json.bad.1790000000000000000".into());
+            ui.set_projects_folder("~/.local/share/FastApiClient/projects".into());
+        }
+        Ok("app-error") if fixture_run => {
+            let weak = ui.as_weak();
+            // The initial selection reload clears errors before the first frame.
+            slint::Timer::single_shot(Duration::from_millis(200), move || {
+                let ui = weak.unwrap();
+                ui.set_open_error("No such file or directory (os error 2)".into());
+                ui.set_settings_error("No space left on device (os error 28)".into());
+            });
+        }
         Ok("save-error") if fixture_run => {
             ui.set_save_project("Payments".into());
             ui.set_save_error("Permission denied (os error 13)".into());
+        }
+        Ok("send-stopped") if fixture_run => {
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(200), move || {
+                let ui = weak.unwrap();
+                highlight::clear_response(&ui);
+                show_error(&ui, Error::ProjectChanged);
+            });
+        }
+        Ok("needs-input") if fixture_run => {
+            let weak = ui.as_weak();
+            slint::Timer::single_shot(Duration::from_millis(200), move || {
+                let ui = weak.unwrap();
+                highlight::clear_response(&ui);
+                show_error(&ui, Error::NeedsInput);
+            });
         }
         Ok("cache-limit") if fixture_run => {
             let weak = ui.as_weak();
@@ -310,7 +344,7 @@ fn main() {
                 fixtures::env_error(&ui);
             }
         }
-        Ok(p @ ("export" | "import" | "insomnia" | "import-headers")) => {
+        Ok(p @ ("export" | "import" | "insomnia" | "import-headers" | "import-auth")) => {
             // 0 export, 1 import, 2 import with the Insomnia format picked.
             let dialog = match p {
                 "export" => 0,
@@ -325,6 +359,12 @@ fn main() {
             }
             if p == "import-headers" {
                 ui.set_transfer_kind(16);
+            }
+            if p == "import-auth" {
+                let count = fixture_mode.map_or(1, |mode| if mode > 1 { 12 } else { 1 });
+                ui.set_transfer_count(count);
+                ui.set_transfer_kind(if count == 1 { 17 } else { 18 });
+                ui.set_transfer_detail("Sample API".into());
             }
         }
         Ok(p) => ui.set_tab(p.parse().unwrap_or(0)),
@@ -353,8 +393,14 @@ fn show_startup_error(detail: &str) {
     let _ = window.run();
 }
 
-fn load_workspace(settings: &Settings) -> (Workspace, Vec<String>) {
-    let (projects, unreadable) = store::load_all();
+/// Shows a failed write until a later one succeeds: a lost preference must not be silent.
+fn save_settings(ui: &Main, settings: &Settings) {
+    let error = settings.save().err().map_or_else(String::new, |e| e.to_string());
+    ui.set_settings_error(error.into());
+}
+
+fn load_workspace(settings: &Settings) -> (Workspace, Vec<String>, Vec<String>) {
+    let (projects, unreadable, moved) = store::load_all();
     let mut ws = Workspace::new(projects);
     if let Some(project) = ws.projects.iter().position(|p| p.id == settings.last_project) {
         let wanted = Sel {
@@ -371,7 +417,7 @@ fn load_workspace(settings: &Settings) -> (Workspace, Vec<String>) {
             });
         }
     }
-    (ws, unreadable)
+    (ws, unreadable, moved)
 }
 
 fn retry_saves(ui: &Main, app: &mut App, mut write: impl FnMut(&Project) -> std::io::Result<()>) -> bool {
@@ -508,6 +554,12 @@ fn invalidate_project_responses(c: &Ctx, project: &str) {
     c.responses.remove_project(project);
 }
 
+/// For changes that move no existing request (create, duplicate, rename): the `$response` values go, while the
+/// responses on screen (matched by position) and the running Sends stay.
+fn forget_response_values(c: &Ctx, project: &str) {
+    c.responses.remove_project(project);
+}
+
 fn project_cache_epoch(c: &Ctx, project: &str) -> Arc<AtomicU64> {
     c.cache_epochs
         .lock()
@@ -601,6 +653,8 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
             }
             editor::load(ui, &c.tables, &c.methods, node);
         }
+        // Every request body shares one undo history, and the editor cannot always tell that its text changed hands.
+        ui.global::<CodeEditing>().invoke_undo_clear(0);
         ui.set_tab(tab);
     }
     refresh_envs(ui, &app.ws);
@@ -655,8 +709,11 @@ fn set_var_names(ui: &Main, ws: &Workspace) {
 }
 
 fn load_env_text(ui: &Main, ws: &Workspace) {
-    let text = ws.env_text(ui.get_env_edit_index().max(0) as usize);
+    let spaces = if ui.get_indent_spaces() == 2 { 2 } else { 4 };
+    let text = ws.env_text(ui.get_env_edit_index().max(0) as usize, spaces);
     ui.set_env_text(text.unwrap_or_default().into());
+    // Undo must not bring in the text of the environment edited before.
+    ui.global::<CodeEditing>().invoke_undo_clear(2);
     ui.set_env_error_kind(-1);
     ui.set_env_dirty(false);
 }
@@ -684,6 +741,7 @@ fn reset_request_view(ui: &Main, c: &Ctx) {
     if matches!(ui.get_prompt_kind(), 8 | 9) {
         ui.set_prompt_open(false);
     }
+    ui.set_open_error("".into());
     render_request_view(ui, c);
 }
 
@@ -749,12 +807,19 @@ fn render_request_key(ui: &Main, state: &mut SendState, key: &RequestKey) {
         ui.set_send_method(method.into());
         ui.set_send_host(host.into());
         ui.set_send_elapsed_ms(started.elapsed().as_millis().min(i32::MAX as u128) as i32);
-    } else if let Some((response, request_log, warning_vars)) = saved {
+    } else if let Some((outcome, request_log, warning_vars)) = saved {
         clear_live_progress_fields(ui);
         ui.set_error_kind(-1);
         ui.set_request_log(request_log.into());
         ui.set_warning_vars(warning_vars.into());
-        show_response(ui, &response);
+        match outcome {
+            Ok(response) => show_response(ui, &response),
+            Err(error) => {
+                highlight::clear_response(ui);
+                ui.set_truncated(false);
+                show_error(ui, error);
+            }
+        }
     } else {
         clear_live_progress_fields(ui);
         highlight::clear_response(ui);
@@ -996,8 +1061,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             {
                 let mut app = c.app.borrow_mut();
                 if let Some(i) = app.ws.add_folder(name) {
-                    let project = app.ws.projects[i].id.clone();
-                    invalidate_project_responses(&c, &project);
+                    forget_response_values(&c, &app.ws.projects[i].id);
                     if app.persist {
                         save(&ui, &mut app, i);
                     }
@@ -1018,8 +1082,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             {
                 let mut app = c.app.borrow_mut();
                 if let Some(i) = app.ws.add_request(name) {
-                    let project = app.ws.projects[i].id.clone();
-                    invalidate_project_responses(&c, &project);
+                    forget_response_values(&c, &app.ws.projects[i].id);
                     if app.persist {
                         save(&ui, &mut app, i);
                     }
@@ -1040,8 +1103,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             {
                 let mut app = c.app.borrow_mut();
                 if let Some(i) = app.ws.duplicate_request(name) {
-                    let project = app.ws.projects[i].id.clone();
-                    invalidate_project_responses(&c, &project);
+                    forget_response_values(&c, &app.ws.projects[i].id);
                     if app.persist {
                         save(&ui, &mut app, i);
                     }
@@ -1058,8 +1120,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             {
                 let mut app = c.app.borrow_mut();
                 if let Some(i) = app.ws.rename(&name) {
-                    let project = app.ws.projects[i].id.clone();
-                    invalidate_project_responses(&c, &project);
+                    forget_response_values(&c, &app.ws.projects[i].id);
                     if app.persist {
                         save(&ui, &mut app, i);
                     }
@@ -1076,8 +1137,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             {
                 let mut app = c.app.borrow_mut();
                 if let Some(i) = app.ws.rename_project(&name).filter(|_| app.persist) {
-                    bump_project_cache_epoch(&c, &app.ws.projects[i].id);
-                    c.responses.remove_project(&app.ws.projects[i].id);
+                    forget_response_values(&c, &app.ws.projects[i].id);
                     save(&ui, &mut app, i);
                 }
             }
@@ -1180,8 +1240,24 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             let ui = weak.unwrap();
             match Environment::parse(&text) {
                 Ok(values) => {
-                    env_op(&ui, &c, |ws, edit| ws.set_env_values(edit, values));
-                    // Shows the saved value re-indented, and clears the error and the unsaved mark.
+                    let edit = ui.get_env_edit_index().max(0) as usize;
+                    let same_values = {
+                        let app = c.app.borrow();
+                        let project = app.ws.sel.and_then(|s| app.ws.projects.get(s.project));
+                        project
+                            .and_then(|p| p.environments.get(edit))
+                            .is_some_and(|e| e.values == values)
+                    };
+                    if same_values {
+                        // Only comments can differ: save them without cancelling Sends or forgetting responses.
+                        let mut app = c.app.borrow_mut();
+                        if let Some(i) = app.ws.set_env_values(edit, values, &text).filter(|_| app.persist) {
+                            save(&ui, &mut app, i);
+                        }
+                    } else {
+                        env_op(&ui, &c, |ws, edit| ws.set_env_values(edit, values, &text));
+                    }
+                    // Shows what was saved (re-indented unless it has comments), and clears the unsaved mark.
                     load_env_text(&ui, &c.app.borrow().ws);
                 }
                 Err(e) => show_env_error(&ui, e),
@@ -1229,6 +1305,9 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             editor::indent(&text, anchor.max(0) as usize, caret.max(0) as usize, unindent, spaces)
         }
     });
+    code_editing.on_toggle_comment(|text, anchor, caret| {
+        editor::toggle_comment(&text, anchor.max(0) as usize, caret.max(0) as usize)
+    });
     code_editing.on_enter({
         let weak = ui.as_weak();
         move |text, anchor, caret, kind| {
@@ -1255,11 +1334,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
         let history = history.clone();
         move |slot, text, anchor, caret| {
             let mut history = history.borrow_mut();
-            let stack = history.entry(slot).or_default();
-            if stack.len() >= 200 {
-                stack.remove(0);
-            }
-            stack.push(CodeChange { text, anchor, caret });
+            editor::push_undo(history.entry(slot).or_default(), CodeChange { text, anchor, caret });
         }
     });
     code_editing.on_undo_pop({
@@ -1358,8 +1433,11 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             let Some((key, project, folders, request)) = job else {
                 return;
             };
+            // It was about the response this Send replaces.
+            ui.set_open_error("".into());
             let cache_epoch = project_cache_epoch(&c, &project.id);
             let cache_generation = cache_epoch.load(Ordering::SeqCst);
+            let epoch = cache_epoch.clone();
             let (serial, context, context_generation, cancel) = {
                 let mut state = c.send_state.lock().unwrap();
                 if state.sends.contains_key(&key) {
@@ -1419,7 +1497,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                             String::new(),
                             String::new(),
                         );
-                        dialogs.ask(&weak, &view_generation, started_view, spec.clone(), false)
+                        dialogs.ask(&weak, &view_generation, started_view, &project.id, spec.clone(), false)
                     },
                     &mut |prepared| {
                         if context.load(Ordering::SeqCst) != context_generation {
@@ -1442,6 +1520,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                                 &weak,
                                 &view_generation,
                                 started_view,
+                                &project.id,
                                 fastapiclient_core::resolve::Prompt {
                                     label: path.display().to_string(),
                                     description: prepared.host(),
@@ -1514,20 +1593,19 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                     let Some(send) = state.sends.remove(&key).filter(|send| send.serial == serial) else {
                         return;
                     };
-                    let error = match result {
-                        Ok(response) => {
-                            cache_response(&mut state, key.clone(), response, send.request_log, send.warning_vars);
-                            None
+                    // A `Cancelled` that reaches here is either a dismissed prompt (nothing was sent, so the earlier
+                    // response stays) or an edit that moved the project on while this ran, which must be said.
+                    let result = match result {
+                        Err(Error::Cancelled) if epoch.load(Ordering::SeqCst) != cache_generation => {
+                            Err(Error::ProjectChanged)
                         }
-                        Err(error) => Some(error),
+                        other => other,
                     };
-                    let current = *view_key.lock().unwrap() == Some(key.clone());
-                    if current {
-                        render_request_key(&ui, &mut state, &key);
+                    if !matches!(result, Err(Error::Cancelled)) {
+                        cache_response(&mut state, key.clone(), result, send.request_log, send.warning_vars);
                     }
-                    drop(state);
-                    if current && let Some(error) = error {
-                        show_error(&ui, error);
+                    if *view_key.lock().unwrap() == Some(key.clone()) {
+                        render_request_key(&ui, &mut state, &key);
                     }
                 });
             });
@@ -1579,9 +1657,15 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             })
             .unwrap_or_default()
     });
-    ui.on_open_external(|text| {
-        if let Err(e) = external::open_external(&text) {
-            eprintln!("cannot open the response: {e}");
+    ui.on_open_external({
+        let weak = ui.as_weak();
+        move |text| {
+            let error = external::open_external(&text)
+                .err()
+                .map_or_else(String::new, |e| e.to_string());
+            if let Some(ui) = weak.upgrade() {
+                ui.set_open_error(error.into());
+            }
         }
     });
     ui.on_open_website(|| {
@@ -1598,14 +1682,16 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
     let settings = Rc::new(RefCell::new(settings));
     // Saved as soon as it changes: a killed session would otherwise lose the choice.
     ui.on_theme_changed({
-        let (c, settings) = (c.clone(), settings.clone());
+        let (weak, c, settings) = (ui.as_weak(), c.clone(), settings.clone());
         move |i| {
             let theme = THEMES.get(i as usize).copied().unwrap_or_default();
             let mut s = settings.borrow_mut();
             // Also fires once at start-up; saving then would rewrite the file for nothing.
             if s.theme != theme && c.app.borrow().persist {
                 s.theme = theme.into();
-                s.save();
+                if let Some(ui) = weak.upgrade() {
+                    save_settings(&ui, &s);
+                }
             }
         }
     });
@@ -1618,7 +1704,9 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                 let mut s = settings.borrow_mut();
                 if s.language != code && c.app.borrow().persist {
                     s.language = code.into();
-                    s.save();
+                    if let Some(ui) = weak.upgrade() {
+                        save_settings(&ui, &s);
+                    }
                 }
             }
             let chosen = Settings {
@@ -1644,7 +1732,9 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             let mut settings = settings.borrow_mut();
             if settings.indent_spaces != spaces as u8 && c.app.borrow().persist {
                 settings.indent_spaces = spaces as u8;
-                settings.save();
+                if let Some(ui) = weak.upgrade() {
+                    save_settings(&ui, &settings);
+                }
             }
         }
     });
@@ -1689,7 +1779,10 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                         .copied()
                         .unwrap_or_default()
                         .into();
-                    settings.save();
+                    // The window is closing, so stderr is all that is left; a size or selection is not worth blocking it.
+                    if let Err(e) = settings.save() {
+                        eprintln!("cannot save settings: {e}");
+                    }
                 }
             }
             slint::CloseRequestResponse::HideWindow
@@ -1725,6 +1818,8 @@ fn show_error(ui: &Main, e: Error) {
     // `extra` is the name of the request a `$response` needed.
     let (kind, detail, extra) = match e {
         Error::Cancelled => return,
+        Error::ProjectChanged => (10, String::new(), String::new()),
+        Error::NeedsInput => (11, String::new(), String::new()),
         Error::Url => (0, String::new(), String::new()),
         Error::Method => (1, String::new(), String::new()),
         Error::Header(h) => (2, h, String::new()),

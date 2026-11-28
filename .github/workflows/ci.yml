@@ -4,12 +4,15 @@ on:
   push:
     branches: [master]
   pull_request:
+  # The release workflows run this on a tag before they publish.
+  workflow_call:
 
 permissions:
   contents: read
 
+# With the workflow name (the caller's, when called), or the two release workflows would cancel each other's run.
 concurrency:
-  group: ci-${{ github.ref }}
+  group: ci-${{ github.workflow }}-${{ github.ref }}
   cancel-in-progress: true
 
 jobs:

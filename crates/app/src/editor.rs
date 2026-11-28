@@ -237,6 +237,79 @@ pub fn indent(text: &str, anchor: usize, caret: usize, unindent: bool, spaces: u
     }
 }
 
+/// Ctrl+/ in JSONC: uncomments when every non-blank selected line is a `//` comment, otherwise comments them all.
+pub fn toggle_comment(text: &str, anchor: usize, caret: usize) -> CodeChange {
+    let (anchor, caret) = (snap(text, anchor), snap(text, caret));
+    let (start, end) = (anchor.min(caret), anchor.max(caret));
+    let mut line = text[..start].rfind('\n').map_or(0, |i| i + 1);
+    // (line start, indent bytes, rest of the line)
+    let mut lines = vec![];
+    loop {
+        let full = text[line..].split('\n').next().unwrap_or("");
+        let rest = full.trim_start_matches([' ', '\t']);
+        lines.push((line, full.len() - rest.len(), rest));
+        match text[line..].find('\n').map(|i| line + i + 1) {
+            Some(next) if next < end => line = next,
+            _ => break,
+        }
+    }
+    if lines.iter().any(|l| !l.2.trim().is_empty()) {
+        lines.retain(|l| !l.2.trim().is_empty());
+    } else {
+        lines.retain(|l| l.0 <= caret);
+        lines.drain(..lines.len().saturating_sub(1));
+    }
+    let uncomment = lines.iter().all(|l| l.2.starts_with("//"));
+    let column = lines.iter().map(|l| l.1).min().unwrap_or(0);
+    // (position, bytes removed, text inserted)
+    let edits: Vec<(usize, usize, &str)> = lines
+        .iter()
+        .map(|&(line, indent, rest)| match uncomment {
+            true => (line + indent, if rest.starts_with("// ") { 3 } else { 2 }, ""),
+            false => (line + column, 0, "// "),
+        })
+        .collect();
+    let adjusted = |position: usize| {
+        let mut result = position;
+        for &(at, removed, inserted) in &edits {
+            if position >= at + removed {
+                result = result + inserted.len() - removed;
+            } else if position > at {
+                result -= position - at;
+            }
+        }
+        result as i32
+    };
+    let mut out = String::with_capacity(text.len() + edits.len() * 3);
+    let mut copied = 0;
+    for &(at, removed, inserted) in &edits {
+        out.push_str(&text[copied..at]);
+        out.push_str(inserted);
+        copied = at + removed;
+    }
+    out.push_str(&text[copied..]);
+    CodeChange {
+        text: out.into(),
+        anchor: adjusted(anchor),
+        caret: adjusted(caret),
+    }
+}
+
+/// Every undo entry is a full copy of the text, so a large body needs a limit in bytes as well as in entries.
+const UNDO_BYTES: usize = 8 * 1024 * 1024;
+
+/// Adds an undo step, dropping the oldest ones past 200 entries or `UNDO_BYTES`; the newest always stays.
+pub fn push_undo(stack: &mut Vec<CodeChange>, change: CodeChange) {
+    stack.push(change);
+    let mut bytes: usize = stack.iter().map(|c| c.text.len()).sum();
+    let mut drop = 0;
+    while drop + 1 < stack.len() && (stack.len() - drop > 200 || bytes > UNDO_BYTES) {
+        bytes -= stack[drop].text.len();
+        drop += 1;
+    }
+    stack.drain(..drop);
+}
+
 fn snap(text: &str, i: usize) -> usize {
     (0..=i.min(text.len()))
         .rev()
@@ -487,6 +560,54 @@ mod tests {
         let change = indent("a\nb", 3, 0, false, 2);
         assert_eq!(change.text, "  a\n  b");
         assert_eq!((change.anchor, change.caret), (7, 2));
+    }
+
+    #[test]
+    fn undo_history_is_bounded_in_entries_and_bytes() {
+        let change = |text: String, caret| CodeChange {
+            text: text.into(),
+            anchor: caret,
+            caret,
+        };
+        let mut stack = vec![];
+        for i in 0..250 {
+            push_undo(&mut stack, change("x".into(), i));
+        }
+        assert_eq!((stack.len(), stack[0].caret), (200, 50));
+        for i in 0..20 {
+            push_undo(&mut stack, change("x".repeat(1024 * 1024), i));
+        }
+        assert_eq!((stack.len(), stack.last().unwrap().caret), (8, 19));
+        // One entry over the budget is still undoable.
+        push_undo(&mut stack, change("x".repeat(UNDO_BYTES + 1), 7));
+        assert_eq!(stack.len(), 1);
+    }
+
+    #[test]
+    fn comment_toggles_lines_and_keeps_the_selection() {
+        let check = |text: &str, anchor, caret, out: &str, selection| {
+            let change = toggle_comment(text, anchor, caret);
+            assert_eq!(change.text, out);
+            assert_eq!((change.anchor, change.caret), selection);
+        };
+        // The caret in the indent stays; past it, it follows its text.
+        check("  a", 0, 0, "  // a", (0, 0));
+        check("  a", 3, 3, "  // a", (6, 6));
+        check("  // a", 3, 3, "  a", (2, 2));
+        // Backwards selection, smallest indent, blank line skipped, line after a trailing newline left out.
+        check(
+            "{\n  \"é\": 1,\n\n    2\n}",
+            20,
+            2,
+            "{\n  // \"é\": 1,\n\n  //   2\n}",
+            (26, 2),
+        );
+        check("  // a\r\n  //b\r\n", 0, 15, "  a\r\n  b\r\n", (0, 10));
+        // Mixed lines are all commented.
+        check("//a\nb", 0, 5, "// //a\n// b", (3, 11));
+        check("", 0, 0, "// ", (3, 3));
+        check("\r\nx", 0, 0, "// \r\nx", (3, 3));
+        check("//\r\n", 0, 0, "\r\n", (0, 0));
     }
 
     #[test]

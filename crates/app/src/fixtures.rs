@@ -75,6 +75,7 @@ fn projects(mode: usize) -> Vec<Project> {
             one.environments = vec![Environment {
                 name: "Local".into(),
                 values: serde_json::json!({ "host": "http://localhost:8080", "token": "dev-token" }),
+                source: "{\n    \"host\": \"http://localhost:8080\",\n    // \"token\": \"old-token\",\n    \"token\": \"dev-token\"\n}".into(),
             }];
             one.active_env = "Local".into();
             one.headers = kvs(1, "Accept-");
@@ -106,6 +107,7 @@ fn projects(mode: usize) -> Vec<Project> {
                         "db": { "port": 5432, "options": ["a", "b"] },
                         "token": "a-long-token-value-that-should-scroll-instead-of-stretching-the-editor-sideways-0123456789",
                     }),
+                    source: String::new(),
                 })
                 .collect();
             one.active_env = "HML".into();

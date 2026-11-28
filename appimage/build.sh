@@ -22,6 +22,8 @@ install -m644 packaging/$id.png "$d/$id.png"
 ln -s usr/bin/fastapiclient "$d/AppRun"
 
 # Update info: AppImageUpdate-style tools read it from the file and fetch the .zsync from the latest release.
-ARCH=x86_64 appimagetool --no-appstream \
+# APPIMAGE_RUNTIME (set by CI, checksummed): without it appimagetool downloads the latest runtime, which ends up
+# inside the AppImage.
+ARCH=x86_64 appimagetool --no-appstream ${APPIMAGE_RUNTIME:+--runtime-file "$APPIMAGE_RUNTIME"} \
   -u "gh-releases-zsync|evandro777|FastApiClient|latest|FastApiClient-*x86_64.AppImage.zsync" "$d" "$out"
 echo ">> $out and $out.zsync"

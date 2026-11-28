@@ -12,10 +12,13 @@ use fastapiclient_core::{http::Error, resolve::Prompt};
 
 use crate::Main;
 
+/// (project id, question label): an answer typed for one project, perhaps a password, is never offered to another.
+type Question = (String, String);
+
 #[derive(Default)]
 pub struct Dialogs {
-    pending: Mutex<Option<(u64, String, mpsc::Sender<String>)>>,
-    last_answers: Mutex<HashMap<String, String>>,
+    pending: Mutex<Option<(u64, Question, mpsc::Sender<String>)>>,
+    last_answers: Mutex<HashMap<Question, String>>,
 }
 
 impl Dialogs {
@@ -24,20 +27,20 @@ impl Dialogs {
     }
 
     pub fn reply(&self, generation: u64, answer: Option<String>) {
-        if let Some((started, label, tx)) = self.pending.lock().unwrap().take()
+        if let Some((started, question, tx)) = self.pending.lock().unwrap().take()
             && started == generation
             && let Some(answer) = answer
         {
-            self.last_answers.lock().unwrap().insert(label, answer.clone());
+            self.last_answers.lock().unwrap().insert(question, answer.clone());
             let _ = tx.send(answer);
         }
     }
 
-    fn remembered_or_default(&self, spec: &Prompt) -> String {
+    fn remembered_or_default(&self, question: &Question, spec: &Prompt) -> String {
         self.last_answers
             .lock()
             .unwrap()
-            .get(&spec.label)
+            .get(question)
             .cloned()
             .unwrap_or_else(|| spec.default.clone())
     }
@@ -47,19 +50,21 @@ impl Dialogs {
         weak: &slint::Weak<Main>,
         generation: &Arc<AtomicU64>,
         started: u64,
+        project: &str,
         spec: Prompt,
         file: bool,
     ) -> Result<String, Error> {
         let (tx, rx) = mpsc::channel();
-        let default = self.remembered_or_default(&spec);
-        let label = spec.label.clone();
-        let (dialogs, generation, weak) = (self.clone(), generation.clone(), weak.clone());
+        let question = (project.to_owned(), spec.label.clone());
+        let default = self.remembered_or_default(&question, &spec);
+        let (dialogs, view, weak) = (self.clone(), generation, weak.clone());
+        let generation = view.clone();
         slint::invoke_from_event_loop(move || {
             if generation.load(Ordering::SeqCst) != started {
                 return;
             }
             let Some(ui) = weak.upgrade() else { return };
-            *dialogs.pending.lock().unwrap() = Some((started, label, tx));
+            *dialogs.pending.lock().unwrap() = Some((started, question, tx));
             ui.set_send_phase(if file { 3 } else { 2 });
             ui.set_send_method("".into());
             ui.set_send_host("".into());
@@ -75,13 +80,24 @@ impl Dialogs {
             ui.set_prompt_open(true);
         })
         .map_err(|_| Error::Cancelled)?;
-        rx.recv().map_err(|_| Error::Cancelled)
+        // No answer: the user dismissed the question (silent), or had moved on so it was withdrawn or never shown.
+        rx.recv().map_err(|_| {
+            if view.load(Ordering::SeqCst) != started {
+                Error::NeedsInput
+            } else {
+                Error::Cancelled
+            }
+        })
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn question(project: &str, label: &str) -> Question {
+        (project.into(), label.into())
+    }
 
     #[test]
     fn empty_answers_cancel_and_stale_replies_release_the_waiter() {
@@ -92,37 +108,36 @@ mod tests {
             (2, Some("stale".into()), None),
         ] {
             let (tx, rx) = mpsc::channel();
-            *dialogs.pending.lock().unwrap() = Some((1, "label".into(), tx));
+            *dialogs.pending.lock().unwrap() = Some((1, question("p", "label"), tx));
             dialogs.reply(generation, answer);
             assert_eq!(rx.recv().ok(), expected);
         }
         let (tx, rx) = mpsc::channel();
-        *dialogs.pending.lock().unwrap() = Some((1, "label".into(), tx));
+        *dialogs.pending.lock().unwrap() = Some((1, question("p", "label"), tx));
         dialogs.cancel();
         assert!(rx.recv().is_err());
         dialogs.reply(1, Some("too late".into()));
     }
 
     #[test]
-    fn accepted_answers_are_remembered_per_label_for_the_session() {
+    fn accepted_answers_are_remembered_per_project_and_label_for_the_session() {
         let dialogs = Dialogs::default();
         let spec = Prompt {
             label: "Process ID".into(),
             description: String::new(),
             default: "default-id".into(),
         };
-        assert_eq!(dialogs.remembered_or_default(&spec), "default-id");
+        let asked = question("one", "Process ID");
+        assert_eq!(dialogs.remembered_or_default(&asked, &spec), "default-id");
 
         let (tx, rx) = mpsc::channel();
-        *dialogs.pending.lock().unwrap() = Some((1, spec.label.clone(), tx));
+        *dialogs.pending.lock().unwrap() = Some((1, asked.clone(), tx));
         dialogs.reply(1, Some("12345".into()));
         assert_eq!(rx.recv().unwrap(), "12345");
-        assert_eq!(dialogs.remembered_or_default(&spec), "12345");
+        assert_eq!(dialogs.remembered_or_default(&asked, &spec), "12345");
 
-        let other = Prompt {
-            label: "Account ID".into(),
-            ..spec.clone()
-        };
-        assert_eq!(dialogs.remembered_or_default(&other), "default-id");
+        for other in [question("one", "Account ID"), question("two", "Process ID")] {
+            assert_eq!(dialogs.remembered_or_default(&other, &spec), "default-id", "{other:?}");
+        }
     }
 }

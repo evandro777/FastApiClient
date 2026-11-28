@@ -107,7 +107,7 @@ export component Transfer inherits Rectangle {
                     checked <=> root.include-values;
                 }
                 if root.exporting && !root.include-values: Text {
-                    text: @tr("Only environment values and Auth-tab secrets are removed. Headers, URLs, query parameters and bodies may still contain secrets. Review the file before sharing.");
+                    text: @tr("Environment values, Auth-tab secrets and fields named like a secret (auth, token, password, key…) are cleared. URLs, bodies and other fields may still contain secrets. Review the file before sharing.");
                     wrap: word-wrap;
                 }
                 if root.message != "": Text {

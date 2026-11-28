@@ -189,21 +189,40 @@ fn folder(item: &Value, parent: Option<usize>) -> Folder {
     }
 }
 
-/// Folders and requests of one level, in Insomnia's order. WebSocket, Socket.IO and gRPC items are skipped.
-fn items(project: &mut Project, level: &[Value], parent: Option<usize>) {
+fn is_folder(item: &Value) -> bool {
+    item.get("children").is_some_and(Value::is_array)
+}
+
+/// An HTTP request: WebSocket, Socket.IO and gRPC items are not.
+fn is_request(item: &Value) -> bool {
+    item.get("method").is_some()
+        && item.get("reflectionApi").is_none()
+        && !s(item.get("meta").unwrap_or(&Value::Null), "id").starts_with("greq_")
+}
+
+/// 1 when `item` has a login of a kind this app lacks, which `auth` turns into "None".
+fn dropped_login(item: &Value) -> usize {
+    let a = item.get("authentication").unwrap_or(&Value::Null);
+    usize::from(
+        !matches!(s(a, "type").as_str(), "" | "none" | "apikey") && !flag(a, "disabled") && auth(a) == Auth::None,
+    )
+}
+
+/// Folders and requests of one level, in Insomnia's order. Other items are skipped. Returns the logins dropped.
+fn items(project: &mut Project, level: &[Value], parent: Option<usize>) -> usize {
+    let mut dropped = 0;
     for item in sorted(level) {
-        if item.get("children").is_some_and(Value::is_array) {
+        if is_folder(item) {
             project.folders.push(folder(item, parent));
             let index = project.folders.len() - 1;
-            items(project, list(item, "children"), Some(index));
-        } else if item.get("method").is_some()
-            && item.get("reflectionApi").is_none()
-            && !s(item.get("meta").unwrap_or(&Value::Null), "id").starts_with("greq_")
-        {
+            dropped += dropped_login(item) + items(project, list(item, "children"), Some(index));
+        } else if is_request(item) {
             let requests = parent.map_or(&mut project.requests, |i| &mut project.folders[i].requests);
             requests.push(request(item));
+            dropped += dropped_login(item);
         }
     }
+    dropped
 }
 
 /// Object values merge key by key, anything else is replaced, as Insomnia resolves a sub-environment over its base.
@@ -277,6 +296,7 @@ fn environments(project: &mut Project, root: &Value) -> Result<(), ImportError> 
             Environment {
                 name: s(sub, "name"),
                 values,
+                source: String::new(),
             }
         })
         .collect();
@@ -285,6 +305,7 @@ fn environments(project: &mut Project, root: &Value) -> Result<(), ImportError> 
         all.push(Environment {
             name: if name.is_empty() { "Base".into() } else { name },
             values: base,
+            source: String::new(),
         });
     }
     let mut shared = None;
@@ -413,8 +434,15 @@ fn request_ids(v: &Value, out: &mut HashMap<String, String>) {
     }
 }
 
-/// Insomnia v5 exports are one project per file. The project gets a fresh id.
-pub fn import(text: &str) -> Result<Project, ImportError> {
+/// Tests that only care about the project.
+#[cfg(test)]
+pub(crate) fn import(text: &str) -> Result<Project, ImportError> {
+    import_counting(text).map(|(project, _)| project)
+}
+
+/// Insomnia v5 exports are one project per file. The project gets a fresh id; with it comes the number of logins that
+/// became "None" because this app has no such kind.
+pub fn import_counting(text: &str) -> Result<(Project, usize), ImportError> {
     let mut root: Value = serde_yaml_ng::from_str(text).map_err(|e| ImportError::Invalid(e.to_string()))?;
     let mut ids = HashMap::new();
     request_ids(&root, &mut ids);
@@ -425,13 +453,32 @@ pub fn import(text: &str) -> Result<Project, ImportError> {
     }
     let name = s(&root, "name");
     let mut project = Project::new(if name.is_empty() { "Insomnia" } else { &name });
-    items(&mut project, list(&root, "collection"), None);
+    let dropped = items(&mut project, list(&root, "collection"), None);
     environments(&mut project, &root)?;
-    Ok(project)
+    Ok((project, dropped))
 }
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn logins_without_a_kind_here_are_counted() {
+        let login = |a: serde_json::Value| serde_json::json!({"name": "r", "method": "GET", "authentication": a});
+        let file = serde_json::json!({"type": "collection.insomnia.rest/5.0", "collection": [
+            login(serde_json::json!({"type": "digest"})),
+            login(serde_json::json!({"type": "oauth2", "grantType": "implicit"})),
+            {"name": "f", "authentication": {"type": "iam"}, "children": [
+                login(serde_json::json!({"type": "ntlm", "disabled": true})),
+                login(serde_json::json!({"type": "bearer", "token": "t"})),
+                login(serde_json::json!({"type": "apikey"})),
+                login(serde_json::json!({"type": "none"})),
+                login(serde_json::json!({})),
+                // A WebSocket item is not imported, so its login is not counted.
+                {"name": "ws", "authentication": {"type": "digest"}},
+            ]},
+        ]});
+        assert_eq!(super::import_counting(&file.to_string()).unwrap().1, 3);
+    }
+
     #[test]
     fn global_header_templates_keep_variable_case_and_convert_insomnia_names() {
         use super::*;

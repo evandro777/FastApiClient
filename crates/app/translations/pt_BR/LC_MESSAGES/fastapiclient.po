@@ -43,6 +43,10 @@ msgctxt "CodeEdit"
 msgid "Select All"
 msgstr "Selecionar tudo"
 
+msgctxt "CodeEdit"
+msgid "Toggle Comment (Ctrl+/)"
+msgstr "Alternar comentário (Ctrl+/)"
+
 msgctxt "Tr"
 msgid "Checking…"
 msgstr "Verificando…"
@@ -50,6 +54,22 @@ msgstr "Verificando…"
 msgctxt "Tr"
 msgid "The request \"{}\" that this one needs did not return a complete JSON response."
 msgstr "A requisição \"{}\" necessária para esta não retornou uma resposta JSON completa."
+
+msgctxt "Tr"
+msgid "Send stopped: it needed your answer while another request was open. Send again."
+msgstr "Envio interrompido: era necessária uma resposta sua enquanto outra requisição estava aberta. Envie novamente."
+
+msgctxt "Tr"
+msgid "Send stopped because the project changed while it ran. Send again."
+msgstr "Envio interrompido porque o projeto mudou durante a execução. Envie novamente."
+
+msgctxt "Tr"
+msgid "Imported the project \"{}\". 1 login uses a type that is not supported and was set to \"None\": check the Auth tab."
+msgstr "Projeto \"{}\" importado. 1 login usa um tipo não suportado e ficou como \"Nenhuma\": confira a aba Autenticação."
+
+msgctxt "Tr"
+msgid "Imported the project \"{}\". {} logins use types that are not supported and were set to \"None\": check the Auth tab."
+msgstr "Projeto \"{}\" importado. {} logins usam tipos não suportados e ficaram como \"Nenhuma\": confira a aba Autenticação."
 
 msgctxt "Tr"
 msgid "Response dependencies exceed the cache limit."
@@ -74,6 +94,18 @@ msgstr "Não foi possível excluir o projeto \"{}\": {}. O projeto foi mantido; 
 msgctxt "Main"
 msgid "Could not read: {}. The files were left where they are, so nothing was lost. Fix their permissions and restart the app."
 msgstr "Não foi possível ler: {}. Os arquivos foram mantidos onde estão, então nada foi perdido. Corrija as permissões e reinicie o app."
+
+msgctxt "Main"
+msgid "Damaged or badly named project files were not opened. Nothing was deleted: they were renamed to {} in {}."
+msgstr "Arquivos de projeto danificados ou com nome inválido não foram abertos. Nada foi excluído: eles foram renomeados para {} em {}."
+
+msgctxt "Main"
+msgid "Could not open the response in an editor: {}"
+msgstr "Não foi possível abrir a resposta em um editor: {}"
+
+msgctxt "Main"
+msgid "Could not save your preferences: {}"
+msgstr "Não foi possível salvar suas preferências: {}"
 
 msgctxt "StartupError"
 msgid "FastApiClient could not load its settings safely: {}. Your files were not changed. Fix the problem and start the app again."
@@ -604,8 +636,8 @@ msgid "Include environment values and auth secrets"
 msgstr "Incluir valores dos ambientes e segredos de autenticação"
 
 msgctxt "Transfer"
-msgid "Only environment values and Auth-tab secrets are removed. Headers, URLs, query parameters and bodies may still contain secrets. Review the file before sharing."
-msgstr "Somente os valores dos ambientes e os segredos da aba Autenticação são removidos. Cabeçalhos, URLs, parâmetros de consulta e corpos ainda podem conter segredos. Revise o arquivo antes de compartilhar."
+msgid "Environment values, Auth-tab secrets and fields named like a secret (auth, token, password, key…) are cleared. URLs, bodies and other fields may still contain secrets. Review the file before sharing."
+msgstr "Os valores dos ambientes, os segredos da aba Autenticação e os campos com nome de segredo (auth, token, password, key…) são apagados. URLs, corpos e outros campos ainda podem conter segredos. Revise o arquivo antes de compartilhar."
 
 msgctxt "Transfer"
 msgid "Close"

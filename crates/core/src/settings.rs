@@ -91,15 +91,9 @@ impl Settings {
         }
     }
 
-    /// Atomic write so a crash can never leave a half-written file. Failures are reported on stderr;
-    /// the app keeps working with the in-memory settings.
-    pub fn save(&self) {
-        if let Err(e) = self.try_save() {
-            eprintln!("cannot save settings to {}: {e}", path().display());
-        }
-    }
-
-    fn try_save(&self) -> std::io::Result<()> {
+    /// Atomic write so a crash can never leave a half-written file. On failure the app keeps working with the
+    /// in-memory settings; the caller tells the user.
+    pub fn save(&self) -> std::io::Result<()> {
         let text = toml::to_string_pretty(self).map_err(std::io::Error::other)?;
         write_atomic(&path(), text)
     }

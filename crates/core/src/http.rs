@@ -32,9 +32,13 @@ pub use crate::format::{
 };
 
 /// The UI maps each variant to a translated message; `Display` is for logs and tests only.
-#[derive(Debug)]
+#[derive(Debug, Clone)]
 pub enum Error {
     Cancelled,
+    /// A Send stopped because the project was edited while it ran; the app tells this apart from `Cancelled`.
+    ProjectChanged,
+    /// A Send had to ask something after the user had moved to another request, so it was never asked.
+    NeedsInput,
     Url,
     Method,
     /// Name of the header that is not valid on the wire.
@@ -57,6 +61,8 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Error::Cancelled => write!(f, "cancelled"),
+            Error::ProjectChanged => write!(f, "the project changed while sending"),
+            Error::NeedsInput => write!(f, "an answer was needed while another request was open"),
             Error::Url => write!(f, "invalid URL"),
             Error::Method => write!(f, "invalid HTTP method"),
             Error::Header(h) => write!(f, "invalid header {h}"),
@@ -301,21 +307,10 @@ fn multipart(boundary: &str, parts: &[(String, String)]) -> Vec<u8> {
 
 /// `folders` are the request's enclosing folders, outermost first; empty for a request directly under the project.
 pub fn prepare(project: &Project, folders: &[&Folder], request: &Request) -> Result<Prepared, Error> {
-    prepare_with(project, folders, request, &Responses::default(), false).map(|(p, _)| p)
+    prepare_interactive(project, folders, request, &Responses::default(), |_| false, None).map(|(p, _)| p)
 }
 
-/// `prepare` that also resolves `{{ $response(...) }}` from `cache`; the names of the requests to (re)fetch first
-/// come back with it (see `chain::prepare`).
-pub fn prepare_with(
-    project: &Project,
-    folders: &[&Folder],
-    request: &Request,
-    cache: &Responses,
-    check_age: bool,
-) -> Result<(Prepared, Vec<String>), Error> {
-    prepare_interactive(project, folders, request, cache, |_| check_age, None)
-}
-
+/// `prepare` that also resolves `{{ $response(...) }}` from `cache` and returns the names of the requests to (re)fetch.
 /// A nonempty dependency list means this is an incomplete draft: fetch dependencies before sending.
 pub fn prepare_interactive<'p>(
     project: &Project,
@@ -387,6 +382,7 @@ pub fn prepare_interactive<'p>(
             v.stale,
         ));
     }
+    // A multipart boundary must match the body, so a hand-written Content-Type cannot stay there.
     let mut headers: Vec<_> = named
         .into_iter()
         .filter(|header| {
@@ -432,8 +428,6 @@ pub fn prepare_interactive<'p>(
         Body::FormData(kv) => {
             let boundary = format!("----FastApiClient{}", new_id());
             let bytes = multipart(&boundary, &v.pairs(kv));
-            // The boundary must match the body, so a hand-written Content-Type cannot stay.
-            headers.retain(|(k, _)| !k.eq_ignore_ascii_case("content-type"));
             (
                 Payload::Bytes(bytes),
                 Some(format!("multipart/form-data; boundary={boundary}")),
@@ -496,6 +490,23 @@ fn redirect_target(current: &url::Url, location: &str) -> Option<url::Url> {
     Some(next)
 }
 
+fn agent_config() -> ureq::config::Config {
+    // The system's certificate authorities, so a server that curl trusts here is trusted too.
+    let tls = ureq::tls::TlsConfig::builder()
+        .root_certs(ureq::tls::RootCerts::PlatformVerifier)
+        .build();
+    ureq::Agent::config_builder()
+        .tls_config(tls)
+        // 4xx/5xx are answers to show, not failures.
+        .http_status_as_error(false)
+        // ureq refuses anything but the standard verbs otherwise (PURGE, PROPFIND, ...).
+        .allow_non_standard_methods(true)
+        .max_redirects(0)
+        .timeout_connect(Some(Duration::from_secs(10)))
+        .timeout_global(Some(Duration::from_secs(60)))
+        .build()
+}
+
 pub fn send(p: Prepared) -> Result<Response, Error> {
     send_cancellable(p, &CancelHandle::default())
 }
@@ -537,16 +548,7 @@ pub fn send_cancellable(p: Prepared, cancel: &CancelHandle) -> Result<Response, 
     };
     let request = builder.body(body).map_err(|_| Error::Url)?;
 
-    let config = ureq::Agent::config_builder()
-        // 4xx/5xx are answers to show, not failures.
-        .http_status_as_error(false)
-        // ureq refuses anything but the standard verbs otherwise (PURGE, PROPFIND, ...).
-        .allow_non_standard_methods(true)
-        .max_redirects(0)
-        .timeout_connect(Some(Duration::from_secs(10)))
-        .timeout_global(Some(Duration::from_secs(60)))
-        .build();
-    let agent = ureq::Agent::new_with_config(config);
+    let agent = ureq::Agent::new_with_config(agent_config());
     cancel.install(&agent)?;
     let mut response = match (has_body, forced_builder(&agent, &p.method, &p.url)) {
         (true, Some(mut forced)) => {
@@ -589,7 +591,10 @@ pub fn send_cancellable(p: Prepared, cancel: &CancelHandle) -> Result<Response, 
         }
         let mut redirected = http::Request::builder().method(method.as_str()).uri(next.as_str());
         for (name, value) in &p.headers {
-            if !name.eq_ignore_ascii_case("cookie") && !name.eq_ignore_ascii_case("content-length") {
+            // The body is never sent again, so the headers describing it go too.
+            let describes_body =
+                name.eq_ignore_ascii_case("content-length") || has_body && name.eq_ignore_ascii_case("content-type");
+            if !name.eq_ignore_ascii_case("cookie") && !describes_body {
                 redirected = redirected.header(name, value);
             }
         }
@@ -772,6 +777,7 @@ mod tests {
             if status == 303 {
                 assert!(captures[1].0.starts_with("GET /final HTTP/1.1\r\n"));
                 assert!(captures[1].1.is_empty());
+                assert!(!captures[1].0.to_ascii_lowercase().contains("content-type:"));
             } else {
                 assert_eq!(captures.len(), 1);
             }
@@ -827,6 +833,19 @@ mod tests {
                 assert!(captures[1].contains("x-api-key: private\r\n"));
             }
         }
+    }
+
+    #[test]
+    fn https_trusts_the_system_certificate_authorities() {
+        let config = agent_config();
+        assert!(matches!(
+            config.tls_config().root_certs(),
+            ureq::tls::RootCerts::PlatformVerifier
+        ));
+        assert!(
+            !config.tls_config().disable_verification(),
+            "certificates must be checked"
+        );
     }
 
     #[test]
@@ -1365,6 +1384,7 @@ mod tests {
             environments: vec![Environment {
                 name: "local".into(),
                 values: json!({ "host": host, "token": "t0k" }),
+                ..Default::default()
             }],
             active_env: "local".into(),
             ..Project::default()

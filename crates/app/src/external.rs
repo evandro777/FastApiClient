@@ -18,6 +18,8 @@ fn guess_ext(text: &str) -> &'static str {
 fn response_dir() -> std::io::Result<std::path::PathBuf> {
     let base = std::env::var_os("XDG_CACHE_HOME")
         .map(std::path::PathBuf::from)
+        // Empty or relative would put responses (and the cleanup of old ones) in the current folder.
+        .filter(|p| p.is_absolute())
         .or_else(|| std::env::var_os("HOME").map(|h| std::path::PathBuf::from(h).join(".cache")))
         .ok_or_else(|| std::io::Error::other("no cache directory"))?;
     Ok(base.join("FastApiClient"))

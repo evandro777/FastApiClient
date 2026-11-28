@@ -134,6 +134,9 @@ pub struct Environment {
     pub name: String,
     /// A JSON object; nested values are reached with `{{a.b}}`.
     pub values: Value,
+    /// The editor text, kept only when it has comments, which `values` cannot hold. It repeats every value.
+    #[serde(skip_serializing_if = "String::is_empty")]
+    pub source: String,
 }
 
 #[derive(Debug, PartialEq)]
@@ -146,7 +149,7 @@ pub enum EnvError {
 
 impl Environment {
     pub fn parse(text: &str) -> Result<Value, EnvError> {
-        let text = json_without_comments(text).unwrap_or_else(|| text.to_owned());
+        let text = json_without_comments(text).unwrap_or_else(|_| text.to_owned());
         match serde_json::from_str::<Value>(&text) {
             Ok(v @ Value::Object(_)) => Ok(v),
             Ok(_) => Err(EnvError::NotObject),
@@ -154,11 +157,24 @@ impl Environment {
         }
     }
 
-    /// The text shown in the editor, indented with 4 spaces like the rest of the app; a file without `values` reads
-    /// as an empty object.
-    pub fn pretty(&self) -> String {
+    /// What to put in `source` for the text the user saved.
+    pub(crate) fn commented_source(text: &str) -> String {
+        if json_without_comments(text).is_ok_and(|plain| plain == text) {
+            String::new()
+        } else {
+            text.into()
+        }
+    }
+
+    /// The text shown in the editor: the commented one while it still matches `values` (a hand-edited file may not),
+    /// else `values` indented by `spaces`. A file without `values` reads as an empty object.
+    pub fn text(&self, spaces: usize) -> String {
+        if !self.source.is_empty() && Self::parse(&self.source).as_ref() == Ok(&self.values) {
+            return self.source.clone();
+        }
         let mut out = vec![];
-        let format = serde_json::ser::PrettyFormatter::with_indent(b"    ");
+        let indent = " ".repeat(spaces);
+        let format = serde_json::ser::PrettyFormatter::with_indent(indent.as_bytes());
         let mut serializer = serde_json::Serializer::with_formatter(&mut out, format);
         match &self.values {
             Value::Null => return "{}".into(),
@@ -168,7 +184,9 @@ impl Environment {
     }
 }
 
-fn json_without_comments(text: &str) -> Option<String> {
+/// Masks comments rather than deleting them, so parser locations still refer to the text. `Err` is the offset of an
+/// unfinished `/*`.
+pub fn json_without_comments(text: &str) -> Result<String, usize> {
     let bytes = text.as_bytes();
     let mut out = bytes.to_vec();
     let (mut i, mut quoted) = (0, false);
@@ -190,7 +208,7 @@ fn json_without_comments(text: &str) -> Option<String> {
                     i += 1;
                 }
                 if i == bytes.len() {
-                    return None;
+                    return Err(start);
                 }
                 i += 2;
             } else {
@@ -207,7 +225,7 @@ fn json_without_comments(text: &str) -> Option<String> {
         }
         i += 1;
     }
-    Some(String::from_utf8(out).expect("comments were replaced with ASCII whitespace"))
+    Ok(String::from_utf8(out).expect("comments were replaced with ASCII whitespace"))
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]
@@ -391,12 +409,13 @@ mod tests {
             Environment::parse("{/* unfinished"),
             Err(EnvError::Invalid(_))
         ));
-        assert_eq!(Environment::default().pretty(), "{}");
+        assert_eq!(Environment::default().text(4), "{}");
         let env = Environment {
             name: "x".into(),
             values: serde_json::json!({"db": {"port": 1}}),
+            ..Environment::default()
         };
-        assert_eq!(env.pretty(), "{\n    \"db\": {\n        \"port\": 1\n    }\n}");
+        assert_eq!(env.text(4), "{\n    \"db\": {\n        \"port\": 1\n    }\n}");
     }
 
     #[test]
@@ -409,8 +428,9 @@ mod tests {
             let env = Environment {
                 name: "Exact".into(),
                 values: Environment::parse(&format!("{{\"id\":{number}}}")).unwrap(),
+                ..Environment::default()
             };
-            let edited = Environment::parse(&env.pretty()).unwrap();
+            let edited = Environment::parse(&env.text(4)).unwrap();
             assert_eq!(crate::resolve::substitute("{{id}}", &edited).0, number);
             let mut project = Project::new("Exact numbers");
             project.active_env = env.name.clone();
@@ -437,6 +457,7 @@ mod tests {
                 .map(|(i, name)| Environment {
                     name: (*name).into(),
                     values: serde_json::json!({"id": i}),
+                    ..Environment::default()
                 })
                 .collect();
             p.active_env = active.into();
@@ -462,6 +483,7 @@ mod tests {
         p.environments.push(Environment {
             name: String::new(),
             values: serde_json::json!({"host": "production"}),
+            ..Environment::default()
         });
         assert!(p.active_values().is_null());
         let mut ws = crate::workspace::Workspace::new(vec![p]);

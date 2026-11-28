@@ -28,9 +28,10 @@ pub struct RequestKey {
     pub request: usize,
 }
 
+/// The latest outcome of a request. A failure replaces the earlier response, so an old success is never shown for it.
 pub struct CachedResponse {
     pub key: RequestKey,
-    pub response: Arc<Response>,
+    pub response: Result<Arc<Response>, http::Error>,
     pub request_log: String,
     pub warning_vars: String,
 }
@@ -71,14 +72,14 @@ pub fn invalidate_project_context(state: &mut SendState, project: &str) {
 pub fn cache_response(
     state: &mut SendState,
     key: RequestKey,
-    response: Response,
+    response: Result<Response, http::Error>,
     request_log: String,
     warning_vars: String,
 ) {
     state.responses.retain(|saved| saved.key != key);
     state.responses.push_back(CachedResponse {
         key,
-        response: Arc::new(response),
+        response: response.map(Arc::new),
         request_log,
         warning_vars,
     });
@@ -86,7 +87,9 @@ pub fn cache_response(
         || state
             .responses
             .iter()
-            .map(|saved| saved.response.body.len() + saved.request_log.len() + saved.warning_vars.len())
+            .map(|saved| {
+                saved.response.as_ref().map_or(0, |r| r.body.len()) + saved.request_log.len() + saved.warning_vars.len()
+            })
             .sum::<usize>()
             > CACHE_BYTES
     {
@@ -94,7 +97,9 @@ pub fn cache_response(
     }
 }
 
-pub fn take_cached_response(state: &mut SendState, key: &RequestKey) -> Option<(Arc<Response>, String, String)> {
+pub type Saved = (Result<Arc<Response>, http::Error>, String, String);
+
+pub fn take_cached_response(state: &mut SendState, key: &RequestKey) -> Option<Saved> {
     let index = state.responses.iter().position(|saved| &saved.key == key)?;
     let saved = state.responses.remove(index)?;
     let result = (
@@ -122,6 +127,26 @@ mod tests {
         }
     }
 
+    fn ok(body: &str) -> Result<Response, http::Error> {
+        Ok(response(body))
+    }
+
+    #[test]
+    fn a_failed_send_replaces_the_earlier_success() {
+        let mut state = SendState::default();
+        let a = RequestKey {
+            project: "p".into(),
+            folder: None,
+            request: 0,
+        };
+        cache_response(&mut state, a.clone(), ok("A"), "GET /old".into(), String::new());
+        let failed = Err(http::Error::Network("refused".into()));
+        cache_response(&mut state, a.clone(), failed, "GET /new".into(), String::new());
+        let (outcome, log, _) = take_cached_response(&mut state, &a).unwrap();
+        assert!(matches!(outcome, Err(http::Error::Network(_))));
+        assert_eq!((log.as_str(), state.responses.len()), ("GET /new", 1));
+    }
+
     #[test]
     fn response_history_is_per_request_and_keeps_recent_entries() {
         let mut state = SendState::default();
@@ -134,16 +159,16 @@ mod tests {
             request: 1,
             ..a.clone()
         };
-        cache_response(&mut state, a.clone(), response("A"), "GET /a".into(), String::new());
-        cache_response(&mut state, b.clone(), response("B"), "GET /b".into(), String::new());
-        assert_eq!(take_cached_response(&mut state, &a).unwrap().0.body, b"A");
-        assert_eq!(take_cached_response(&mut state, &b).unwrap().0.body, b"B");
+        cache_response(&mut state, a.clone(), ok("A"), "GET /a".into(), String::new());
+        cache_response(&mut state, b.clone(), ok("B"), "GET /b".into(), String::new());
+        assert_eq!(take_cached_response(&mut state, &a).unwrap().0.unwrap().body, b"A");
+        assert_eq!(take_cached_response(&mut state, &b).unwrap().0.unwrap().body, b"B");
 
         for request in 2..=CACHE_ENTRIES {
             cache_response(
                 &mut state,
                 RequestKey { request, ..a.clone() },
-                response("x"),
+                ok("x"),
                 String::new(),
                 String::new(),
             );
@@ -165,8 +190,8 @@ mod tests {
             request: 1,
             ..a.clone()
         };
-        cache_response(&mut state, a.clone(), response("A"), String::new(), String::new());
-        cache_response(&mut state, b.clone(), response("B"), String::new(), String::new());
+        cache_response(&mut state, a.clone(), ok("A"), String::new(), String::new());
+        cache_response(&mut state, b.clone(), ok("B"), String::new(), String::new());
         let context = Arc::new(AtomicU64::new(0));
         state.sends.insert(
             a.clone(),

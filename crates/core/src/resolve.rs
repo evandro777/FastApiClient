@@ -40,11 +40,17 @@ pub fn effective_auth<'a>(chain: &[&'a Auth]) -> &'a Auth {
         .unwrap_or(&NONE)
 }
 
+/// A key may itself hold a dot (`"api.url"`): the whole name wins, then each way of splitting it.
+fn find<'a>(v: &'a Value, path: &str) -> Option<&'a Value> {
+    let child = |key: &str| v.get(key).or_else(|| v.get(key.parse::<usize>().ok()?));
+    child(path).or_else(|| {
+        path.match_indices('.')
+            .find_map(|(i, _)| find(child(&path[..i])?, &path[i + 1..]))
+    })
+}
+
 pub(crate) fn lookup(env: &Value, path: &str) -> Option<String> {
-    let found = path
-        .split('.')
-        .try_fold(env, |v, key| v.get(key).or_else(|| v.get(key.parse::<usize>().ok()?)))?;
-    Some(match found {
+    Some(match find(env, path)? {
         Value::String(s) => s.clone(),
         Value::Null => return None,
         other => other.to_string(),
@@ -369,6 +375,15 @@ mod tests {
         let (out, missing) = substitute("https://{{host}}:{{ db.port }}/?d={{debug}}", &env);
         assert_eq!(out, "https://api.test:5432/?d=true");
         assert!(missing.is_empty());
+    }
+
+    #[test]
+    fn every_offered_name_resolves_even_with_dots_in_a_key() {
+        let env = json!({"api.url": "a", "x": {"y.z": "b"}, "x.y": {"w": "c"}});
+        for name in names(&env) {
+            assert!(lookup(&env, &name).is_some(), "{name}");
+        }
+        assert_eq!(lookup(&env, "x.y.z").as_deref(), Some("b"));
     }
 
     #[test]

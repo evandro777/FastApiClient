@@ -62,6 +62,8 @@ pub fn prepare(ui: &Main, c: &Ctx, mode: i32) {
     ui.set_transfer_kind(-1);
     ui.set_transfer_format(0);
     ui.set_transfer_count(0);
+    // Secrets are chosen for one export at a time, never carried over to the next.
+    ui.set_transfer_include(false);
     let mut path = String::new();
     if mode == 0 {
         let app = c.app.borrow();
@@ -256,12 +258,12 @@ fn import(ui: &Main, c: &Ctx, path: &Path, from_insomnia: bool) {
         Err(e) => return report(ui, 6, &e.to_string()),
     };
     let parsed = if from_insomnia {
-        insomnia::import(&text).map(|p| vec![p])
+        insomnia::import_counting(&text).map(|(project, dropped)| (vec![project], dropped))
     } else {
-        exchange::import(&text)
+        exchange::import(&text).map(|projects| (projects, 0))
     };
     match parsed {
-        Ok(projects) => {
+        Ok((projects, dropped)) => {
             let count = projects.len();
             let first = projects.first().map(|p| p.name.clone()).unwrap_or_default();
             {
@@ -278,7 +280,11 @@ fn import(ui: &Main, c: &Ctx, path: &Path, from_insomnia: bool) {
                 return report(ui, 5, &ui.get_save_error());
             }
             // One project is named; several are counted (a file always holds at least one).
-            if count == 1 {
+            if dropped > 0 {
+                // An Insomnia file is one project.
+                ui.set_transfer_count(dropped as i32);
+                report(ui, if dropped == 1 { 17 } else { 18 }, &first);
+            } else if count == 1 {
                 report(ui, 2, &first);
             } else {
                 report(ui, 12, &count.to_string());

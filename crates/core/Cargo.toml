@@ -12,5 +12,6 @@ serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["arbitrary_precision"] }
 serde_yaml_ng = "0.10"
 toml = "1.1"
-ureq = "3.5.1"
+# platform-verifier: trust what the system trusts (company or mkcert CAs), not only the list built into the binary.
+ureq = { version = "3.5.1", features = ["platform-verifier"] }
 url = "2"

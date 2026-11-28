@@ -18,6 +18,7 @@ Releases are Git tags. CI builds the AppImage (+ `.zsync`) and the Flatpak, publ
 
 5. The `Flatpak` workflow checks that the tag equals the `Cargo.toml` version and that the metainfo has the `<release>` entry, builds the bundle, and publishes `*-x86_64.flatpak` on the release page.
     - The `AppImage` workflow adds `*-x86_64.AppImage`, and its `.zsync` (delta updates) to the same release (it waits up to 30 min for the release to exist).
+    - Both workflows run `ci.yml` on the tag first; nothing is published when it fails.
 6. Smoke-test the downloaded AppImage on a clean user, and the Flatpak: `flatpak update` from the previous version should offer the new one.
 
 ## Notes

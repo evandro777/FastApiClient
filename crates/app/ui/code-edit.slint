@@ -11,6 +11,7 @@ export global CodeEditing {
     in property <string> monospace-family: "DejaVu Sans Mono";
     pure callback indent(string, int, int, bool) -> CodeChange;
     pure callback enter(string, int, int, int) -> CodeChange;
+    pure callback toggle-comment(string, int, int) -> CodeChange;
     pure callback format(string, int) -> string;
     pure callback line-numbers(string) -> string;
     callback highlight(string, int, int);
@@ -24,7 +25,7 @@ export global CodeEditing {
 }
 
 // A multi-line editor for JSON, XML and environment text. It looks like the standard `TextEdit`, but Tab indents
-// and Shift+Tab unindents the selected lines.
+// and Shift+Tab unindents the selected lines; in JSON, Ctrl+/ toggles `//` comments.
 export component CodeEdit inherits Rectangle {
     in-out property <string> text <=> input.text;
     callback edited(string);
@@ -42,7 +43,10 @@ export component CodeEdit inherits Rectangle {
     property <bool> coloring: root.syntax-kind != 0 && root.colored.kind == root.syntax-kind
         && root.colored.source == root.text && input.preedit-text == "";
     property <bool> caret-visible: true;
-    property <length> line-height: two-lines.preferred-height - one-line.preferred-height;
+    // Native line spacing is fractional but a two-line measurement is rounded, which drifts the colors away from
+    // the caret and selection: average over the whole input instead.
+    property <length> line-height: root.coloring ? input.preferred-height / max(1, root.colored.lines.length)
+        : two-lines.preferred-height - one-line.preferred-height;
     property <int> first-line: max(0, floor(-view.content-y / root.line-height));
     property <int> visible-lines: ceil(view.visible-height / root.line-height) + 1;
     changed text => {
@@ -107,6 +111,9 @@ export component CodeEdit inherits Rectangle {
         list.dismiss();
         root.edited(input.text);
     }
+    function toggle-comment() {
+        root.apply(CodeEditing.toggle-comment(input.text, input.anchor-position-byte-offset, input.cursor-position-byte-offset));
+    }
 
     // Measure with the same font as the input, including the font's native line spacing.
     one-line := Text {
@@ -152,6 +159,11 @@ export component CodeEdit inherits Rectangle {
             MenuItem { title: @tr("Copy"); activated => { input.copy(); } }
             MenuItem { title: @tr("Paste"); enabled: !root.read-only; activated => { input.paste(); } }
             MenuItem { title: @tr("Select All"); activated => { input.select-all(); } }
+            if root.body-kind == 3: MenuItem {
+                title: @tr("Toggle Comment (Ctrl+/)");
+                enabled: !root.read-only;
+                activated => { root.toggle-comment(); input.focus(); }
+            }
         }
         view := ScrollView {
             x: 8px + root.gutter-width;
@@ -254,6 +266,11 @@ export component CodeEdit inherits Rectangle {
                         self.text = root.undo-text;
                         self.set-selection-offsets(root.undo-anchor, root.undo-caret);
                         root.edited(self.text);
+                        return accept;
+                    }
+                    // No Shift check: some layouts type `/` with Shift.
+                    if root.body-kind == 3 && event.modifiers.control && !event.modifiers.alt && (event.text == "/" || event.text == "\u{1f}") {
+                        root.toggle-comment();
                         return accept;
                     }
                     if root.var-assist && event.modifiers.control && event.text == " " {

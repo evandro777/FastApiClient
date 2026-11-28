@@ -6,7 +6,7 @@ use std::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, Instant},
+    time::{Duration, Instant, SystemTime},
 };
 
 use serde_json::Value;
@@ -37,9 +37,25 @@ pub enum Lookup {
     Bad,
 }
 
+/// When a response arrived, on both clocks: `Instant` stops while the machine is suspended, and the wall clock can be
+/// set back. Ordered by the `Instant`.
+#[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord)]
+struct Fetched(Instant, SystemTime);
+
+impl Fetched {
+    fn now() -> Self {
+        Self(Instant::now(), SystemTime::now())
+    }
+
+    /// The longer of the two, so an expired token is never taken for a fresh one.
+    fn age(self) -> Duration {
+        self.0.elapsed().max(self.1.elapsed().unwrap_or_default())
+    }
+}
+
 struct ProjectResponses {
     source: Box<[u8]>,
-    values: HashMap<String, (Arc<[u8]>, Instant)>,
+    values: HashMap<String, (Arc<[u8]>, Fetched)>,
 }
 
 fn cache_usage(cache: &HashMap<String, ProjectResponses>) -> (usize, usize) {
@@ -158,7 +174,7 @@ impl Responses {
         }
         entry
             .values
-            .insert(request.into(), (Arc::from(r.body.as_slice()), Instant::now()));
+            .insert(request.into(), (Arc::from(r.body.as_slice()), Fetched::now()));
         loop {
             let (bytes, count) = cache_usage(&cache);
             if bytes <= CACHE_BYTES && count <= CACHE_ENTRIES {
@@ -227,7 +243,7 @@ impl Responses {
                 lookup(project.active_values(), e)
             };
             match seconds.and_then(|s| s.trim().parse::<f64>().ok()) {
-                Some(s) if at.elapsed() < Duration::try_from_secs_f64(s).unwrap_or_default() => {}
+                Some(s) if at.age() < Duration::try_from_secs_f64(s).unwrap_or_default() => {}
                 _ => return Lookup::Stale(a[0].clone()),
             }
         }
@@ -235,7 +251,7 @@ impl Responses {
     }
 }
 
-/// `http::prepare_with` that first sends the requests whose response `request` needs and is missing or expired.
+/// `http::prepare` that first sends the requests whose response `request` needs and is missing or expired.
 /// Blocking: call it from a thread.
 pub fn prepare(
     project: &Project,
@@ -266,19 +282,7 @@ pub fn prepare_interactive(
     prompt: &mut dyn FnMut(&Prompt) -> Result<String, Error>,
     before_send: &mut dyn FnMut(&Prepared) -> Result<(), Error>,
 ) -> Result<Prepared, Error> {
-    prepare_interactive_with_progress(project, folders, request, cache, prompt, before_send, &mut || {})
-}
-
-/// The progress callback runs before each preparation pass, including dependency requests.
-pub fn prepare_interactive_with_progress(
-    project: &Project,
-    folders: &[&Folder],
-    request: &Request,
-    cache: &Responses,
-    prompt: &mut dyn FnMut(&Prompt) -> Result<String, Error>,
-    before_send: &mut dyn FnMut(&Prepared) -> Result<(), Error>,
-    progress: &mut dyn FnMut(),
-) -> Result<Prepared, Error> {
+    let cancel = http::CancelHandle::default();
     prepare_interactive_with_cancel(
         project,
         folders,
@@ -286,12 +290,13 @@ pub fn prepare_interactive_with_progress(
         cache,
         prompt,
         before_send,
-        progress,
-        &http::CancelHandle::default(),
+        &mut || {},
+        &cancel,
     )
 }
 
-/// Like `prepare_interactive_with_progress`, while allowing the caller to interrupt dependency requests.
+/// Like `prepare_interactive`, with a progress callback (run before each preparation pass, dependencies included) and a
+/// handle to interrupt dependency requests.
 #[allow(clippy::too_many_arguments)]
 pub fn prepare_interactive_with_cancel(
     project: &Project,
@@ -365,7 +370,7 @@ fn prepare_at(
             return Ok(first);
         };
         let failed = |e: Error| match e {
-            Error::Cycle(_) | Error::Cancelled | Error::DependencyJson(_) | Error::CacheLimit => e,
+            Error::Cycle(_) | Error::Cancelled | Error::NeedsInput | Error::DependencyJson(_) | Error::CacheLimit => e,
             e => Error::Dependency(name.clone(), e.to_string()),
         };
         // A failed refresh (including network errors or cancellation) must not leave a reusable old value.
@@ -840,6 +845,7 @@ mod tests {
             environments: vec![Environment {
                 name: "e".into(),
                 values: json!({ "host": host }),
+                ..Default::default()
             }],
             active_env: "e".into(),
             requests: vec![
@@ -883,7 +889,7 @@ mod tests {
         let (host, _) = server("200 OK", r#"{"access_token":"abc","expires_in":3600}"#);
         let (project, cache) = (project(&host, ""), Responses::default());
         let mut passes = 0;
-        prepare_interactive_with_progress(
+        prepare_interactive_with_cancel(
             &project,
             &[],
             project.find_request("Once").unwrap().1,
@@ -891,9 +897,18 @@ mod tests {
             &mut |_| panic!("no prompt expected"),
             &mut |_| Ok(()),
             &mut || passes += 1,
+            &http::CancelHandle::default(),
         )
         .unwrap();
         assert_eq!(passes, 3);
+    }
+
+    #[test]
+    fn time_spent_suspended_counts_toward_a_token_age() {
+        // After a suspend the wall clock has moved on and the `Instant` has not.
+        let hour = Duration::from_secs(3600);
+        assert!(Fetched(Instant::now(), SystemTime::now() - hour).age() >= hour);
+        assert!(Fetched(Instant::now(), SystemTime::now() + hour).age() < hour);
     }
 
     #[test]

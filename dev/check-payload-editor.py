@@ -56,11 +56,25 @@ def click_caption(caption, first=False):
 def format_body():
     click_caption("Format")
 
-server = subprocess.Popen(["Xvfb", ":108", "-screen", "0", "1280x900x24", "-nolisten", "tcp"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
-app = None
-try:
-    time.sleep(0.7)
-    assert server.poll() is None, server.stderr.read().decode()
+source = '{\n    // A comment is accepted\n    "name": "Ana"\n}'
+
+def stop_app():
+    global app
+    if app:
+        app.terminate()
+        app.wait(timeout=5)
+        errors = app.stderr.read().decode()
+        if errors:
+            print(errors)
+        app = None
+
+def start_app(payload=True):
+    """A fresh app on the canned data. `payload` opens the JSON body page with its editor focused; that page replaces
+    the canned body, which clears the canned response, so the response checks start without it."""
+    global app, windows
+    stop_app()
+    if not payload:
+        env.pop("FASTAPICLIENT_PAGE", None)
     app = subprocess.Popen([ROOT / "target/debug/fastapiclient"], env=env, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
     for _ in range(50):
         windows = run("xdotool", "search", "--onlyvisible", "--name", "FastApiClient", check=False).stdout.splitlines()
@@ -69,7 +83,9 @@ try:
         time.sleep(0.1)
     assert windows, "No app window"
     run("xdotool", "windowfocus", "--sync", windows[0])
-    source = '{\n    // A comment is accepted\n    "name": "Ana"\n}'
+    if not payload:
+        time.sleep(0.5)
+        return
     for _ in range(45):
         keys("ctrl+a")
         if copied() == source:
@@ -77,6 +93,13 @@ try:
         keys("Tab")
     else:
         raise AssertionError("Could not focus payload using keyboard traversal")
+
+server = subprocess.Popen(["Xvfb", ":108", "-screen", "0", "1280x900x24", "-nolisten", "tcp"], stdout=subprocess.DEVNULL, stderr=subprocess.PIPE)
+app = None
+try:
+    time.sleep(0.7)
+    assert server.poll() is None, server.stderr.read().decode()
+    start_app()
     indented = "\n".join("    " + line for line in source.split("\n"))
     keys("Tab")
     assert copied() == indented[4:], repr(copied())
@@ -106,6 +129,15 @@ try:
     keys("ctrl+z", "ctrl+a")
     assert copied() == "{{ho", "Variable completion undo failed"
     keys("Escape")  # dismiss suggestions before the paste checks
+    keys("ctrl+a")
+    paste("a\nb")
+    keys("ctrl+a", "ctrl+slash", "ctrl+a")
+    assert copied() == "// a\n// b", "Ctrl+/ did not comment every selected line"
+    keys("ctrl+slash", "ctrl+a")
+    assert copied() == "a\nb", "Ctrl+/ did not uncomment"
+    keys("ctrl+z", "ctrl+a")
+    assert copied() == "// a\n// b", "Comment toggle undo failed"
+    print("PASS: Ctrl+/ comment toggle and undo", flush=True)
 
     compact = '{"z":1e+02,"a":[1,2]}'
     formatted = '{\n    "z": 1e+02,\n    "a": [\n        1,\n        2\n    ]\n}'
@@ -183,10 +215,17 @@ try:
     end_image = screenshot("scroll-end")
     end_words = words(end_image)
     assert any("SCROLLEND" in w["text"] for w in end_words), "Caret did not scroll the long line horizontally"
-    # Number 2 stays in place while the long second line scrolls. No pointer coordinates are used.
-    gutter_start = [(w["left"], w["top"]) for w in start_words if w["text"] == "2"]
-    gutter_end = [(w["left"], w["top"]) for w in end_words if w["text"] == "2"]
-    assert any(x == ex and abs(int(y) - int(ey)) <= 5 for x, y in gutter_start for ex, ey in gutter_end), "Line-number gutter moved with horizontal scrolling"
+    # Line 2's number stays in place while the long line scrolls. OCR finds it only in the first shot (not reliably
+    # in the second), so the same pixels are compared in both. No pointer coordinates are used.
+    anchor = next(w for w in start_words if "SCROLLSTART" in w["text"])
+    number = next(w for w in start_words if w["text"] == "2" and int(w["left"]) < int(anchor["left"])
+                  and abs(int(w["top"]) - int(anchor["top"])) < 20)
+    def pixels_at(path, word):
+        crop = ":".join(word[key] for key in ["width", "height", "left", "top"])
+        return subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(path), "-vf", f"crop={crop}", "-pix_fmt", "rgb24",
+                               "-f", "rawvideo", "-"], env=env, capture_output=True, check=True, timeout=10).stdout
+    assert pixels_at(start_image, number) == pixels_at(end_image, number), "Line-number gutter moved with horizontal scrolling"
+    assert pixels_at(start_image, anchor) != pixels_at(end_image, anchor), "The long line did not scroll"
     keys("ctrl+a")
     assert copied() == '{\n    "SCROLLSTART": "' + "m" * 180 + 'SCROLLEND"\n}', "Gutter numbers leaked into copied text"
     click_caption("JSON", first=True)
@@ -244,8 +283,37 @@ try:
     screenshot("highlight-recovered")
     print("PASS: oversized paste stays verbatim; small-payload formatting recovers", flush=True)
 
+    # During continuous typing the unchanged sentinel must keep its blue syntax color in every frame.
+    keys("ctrl+a")
+    seed = '<r steady="COLOR_SENTINEL" typed=""/>'
+    paste(seed)
+    keys("ctrl+Home", "End", "Left", "Left", "Left")
+    baseline = screenshot("typing-before")
+    sentinel = next(w for w in words(baseline) if "SENTINEL" in w["text"])
+    crop = ':'.join(sentinel[key] for key in ["width", "height", "left", "top"])
+    def blue_pixels(path):
+        pixels = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(path), "-vf", f"crop={crop}", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], env=env, capture_output=True, check=True, timeout=10).stdout
+        return sum(b > r + 20 for r, g, b in zip(pixels[::3], pixels[1::3], pixels[2::3]))
+    colored = blue_pixels(baseline)
+    assert colored > 20, "Could not identify colored sentinel text"
+    typed = "abcdefghijklmnopqrstuvxyz" * 4
+    typing = subprocess.Popen(["xdotool", "type", "--clearmodifiers", "--delay", "40", typed], env=env)
+    try:
+        for frame in range(5):
+            assert typing.poll() is None, "Typing finished before the sampling check"
+            current = screenshot(f"typing-during-{frame}", settle=0)
+            assert blue_pixels(current) >= colored // 2, "Unchanged syntax colors flashed off while typing"
+        typing.wait(timeout=10)
+    finally:
+        if typing.poll() is None:
+            typing.terminate()
+            typing.wait(timeout=5)
+    assert body() == seed.replace('typed=""', f'typed="{typed}"'), "Color updates changed typed text"
+    print("PASS: unchanged syntax colors stay visible throughout continuous typing", flush=True)
+
+    start_app(payload=False)
     # Traverse into the read-only response and verify copying and Find still use the source text.
-    keys("Escape", "Tab")
+    keys("Tab")
     for _ in range(45):
         keys("ctrl+a")
         response = copied()
@@ -292,46 +360,9 @@ try:
         raise AssertionError("Find did not select the matching response bytes after Unicode text")
     screenshot("highlight-find")
     keys("ctrl+f", "Escape")
-    # During continuous typing the unchanged sentinel must keep its blue syntax color in every frame.
-    for _ in range(45):
-        keys("Tab", "ctrl+a")
-        if '<a x="last">' in copied():
-            break
-    else:
-        raise AssertionError("Could not return to the request editor")
-    seed = '<r steady="COLOR_SENTINEL" typed=""/>'
-    paste(seed)
-    keys("ctrl+Home", "End", "Left", "Left", "Left")
-    baseline = screenshot("typing-before")
-    sentinel = next(w for w in words(baseline) if "SENTINEL" in w["text"])
-    crop = ':'.join(sentinel[key] for key in ["width", "height", "left", "top"])
-    def blue_pixels(path):
-        pixels = subprocess.run(["ffmpeg", "-loglevel", "error", "-i", str(path), "-vf", f"crop={crop}", "-pix_fmt", "rgb24", "-f", "rawvideo", "-"], env=env, capture_output=True, check=True, timeout=10).stdout
-        return sum(b > r + 20 for r, g, b in zip(pixels[::3], pixels[1::3], pixels[2::3]))
-    colored = blue_pixels(baseline)
-    assert colored > 20, "Could not identify colored sentinel text"
-    typed = "abcdefghijklmnopqrstuvxyz" * 4
-    typing = subprocess.Popen(["xdotool", "type", "--clearmodifiers", "--delay", "40", typed], env=env)
-    try:
-        for frame in range(5):
-            assert typing.poll() is None, "Typing finished before the sampling check"
-            current = screenshot(f"typing-during-{frame}", settle=0)
-            assert blue_pixels(current) >= colored // 2, "Unchanged syntax colors flashed off while typing"
-        typing.wait(timeout=10)
-    finally:
-        if typing.poll() is None:
-            typing.terminate()
-            typing.wait(timeout=5)
-    assert body() == seed.replace('typed=""', f'typed="{typed}"'), "Color updates changed typed text"
-    print("PASS: unchanged syntax colors stay visible throughout continuous typing", flush=True)
     print("PASS: editing, paste/undo, gutter, scrolling, completion, Unicode, size fallback, response Copy/Find")
 finally:
-    if app:
-        app.terminate()
-        app.wait(timeout=5)
-        errors = app.stderr.read().decode()
-        if errors:
-            print(errors)
+    stop_app()
     server.terminate()
     server.wait(timeout=5)
     data.cleanup()
