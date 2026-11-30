@@ -15,6 +15,7 @@ MODES=${MODES:-"empty single many"}
 PAGES[filter]=filter
 PAGES[filter-none]=filter-none
 PAGES[prompt]=prompt
+PAGES[url-preview]=url-preview
 PAGES[new-folder]=new-folder
 PAGES[new-request]=new-request
 PAGES[folder-menu]=folder-menu

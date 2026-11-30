@@ -289,6 +289,13 @@ fn main() {
             refresh(&ui, &c, false);
         }
         Ok("prompt") if fixture_run => fixtures::prompt(&ui),
+        Ok("url-preview") if fixture_run => {
+            ui.set_url_preview(
+                "https://api.example.com/v1/organizations/fast-apps/projects/fast-api-client/users?limit=200&sort=updated_at&include=profile%2Cmetadata&filter=all-active-users".into(),
+            );
+            ui.set_url_preview_missing("$prompt('Region'), $response('Token', '$.access_token')".into());
+            ui.set_url_preview_open(true);
+        }
         Ok("sending") if fixture_run => {
             ui.set_sending(true);
             ui.set_send_phase(4);
@@ -1407,6 +1414,41 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                 t.remove(index as usize);
                 ensure_blank(t);
             }
+        }
+    });
+    ui.on_preview_url({
+        let (weak, c) = (ui.as_weak(), c.clone());
+        move || {
+            let ui = weak.unwrap();
+            let (mut project, mut request, selection) = {
+                let app = c.app.borrow();
+                let Some((project, _, request)) = app.ws.request_parts() else {
+                    return;
+                };
+                let Some(selection) = app.ws.sel else {
+                    return;
+                };
+                (project.clone(), request.clone(), selection)
+            };
+            editor::store(&ui, &c.tables, &c.methods, Node::Request(&mut request));
+            let Some(request_index) = selection.request else {
+                return;
+            };
+            let target = match selection.folder {
+                Some(folder_index) => project
+                    .folders
+                    .get_mut(folder_index)
+                    .and_then(|folder| folder.requests.get_mut(request_index)),
+                None => project.requests.get_mut(request_index),
+            };
+            let Some(target) = target else {
+                return;
+            };
+            *target = request.clone();
+            let preview = http::preview_url(&project, &request, &c.responses);
+            ui.set_url_preview(preview.url.into());
+            ui.set_url_preview_missing(preview.missing.join(", ").into());
+            ui.set_url_preview_open(true);
         }
     });
     ui.on_send({

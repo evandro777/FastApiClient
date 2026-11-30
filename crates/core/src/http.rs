@@ -97,6 +97,14 @@ pub struct Prepared {
     pub missing: Vec<String>,
 }
 
+/// A URL resolved without inspecting headers, authentication or the body, or sending any requests.
+#[derive(Debug, PartialEq)]
+pub struct UrlPreview {
+    pub url: String,
+    /// Expressions that could not be resolved, including prompts and unavailable response values.
+    pub missing: Vec<String>,
+}
+
 impl Prepared {
     /// `host` or `host:port` of the URL, without any user:password; empty when there is none. For the "send a file"
     /// confirmation, which must name where the file goes.
@@ -226,6 +234,67 @@ impl Vars<'_, '_> {
             .map(|kv| (self.sub(&kv.key), self.sub(&kv.value)))
             .collect()
     }
+
+    fn url(&mut self, request: &Request, preserve_unresolved: bool) -> String {
+        // Resolve first: '#' can be a literal prompt argument or part of an environment's URL.
+        let mut url = self.sub(&request.url);
+        let fragment = if preserve_unresolved {
+            fragment_start(&url)
+        } else {
+            url.find('#')
+        };
+        if let Some(fragment) = fragment {
+            url.truncate(fragment);
+        }
+        let query = form_urlencoded(&self.pairs(&request.query));
+        if !query.is_empty() {
+            if !url.contains('?') {
+                url.push('?');
+            } else if !url.ends_with(['?', '&']) {
+                url.push('&');
+            }
+            url.push_str(&query);
+        }
+        url
+    }
+}
+
+/// Finds a URL fragment marker without treating `#` inside an unresolved template expression as a fragment.
+fn fragment_start(url: &str) -> Option<usize> {
+    let mut rest = url;
+    let mut offset = 0;
+    while let Some(start) = rest.find("{{") {
+        if let Some(fragment) = rest[..start].find('#') {
+            return Some(offset + fragment);
+        }
+        let after = &rest[start + 2..];
+        let end = crate::resolve::expression_end(after)?;
+        let consumed = start + 2 + end + 2;
+        offset += consumed;
+        rest = &rest[consumed..];
+    }
+    rest.find('#').map(|fragment| offset + fragment)
+}
+
+/// Resolves only the URL and enabled query parameters. This never prompts or refreshes `$response` dependencies.
+pub fn preview_url(project: &Project, request: &Request, cache: &Responses) -> UrlPreview {
+    let check_age = |_: &str| true;
+    let mut v = Vars {
+        prompt: None,
+        error: None,
+        project,
+        env: project.active_values(),
+        cache,
+        check_age: &check_age,
+        missing: vec![],
+        stale: vec![],
+        snapshot: None,
+    };
+    let url = v.url(request, true);
+    UrlPreview {
+        url,
+        missing: v.missing,
+    }
 }
 
 fn has(headers: &[(String, String)], name: &str) -> bool {
@@ -335,20 +404,7 @@ pub fn prepare_interactive<'p>(
     let method = request.method.trim().to_ascii_uppercase();
     http::Method::from_bytes(method.as_bytes()).map_err(|_| Error::Method)?;
 
-    // Resolve first: '#' can be a literal prompt argument or part of an environment's URL.
-    let mut url = v.sub(&request.url);
-    if let Some(fragment) = url.find('#') {
-        url.truncate(fragment);
-    }
-    let query = form_urlencoded(&v.pairs(&request.query));
-    if !query.is_empty() {
-        if !url.contains('?') {
-            url.push('?');
-        } else if !url.ends_with(['?', '&']) {
-            url.push('&');
-        }
-        url.push_str(&query);
-    }
+    let url = v.url(request, false);
 
     let header_chain: Vec<&[KeyValue]> = std::iter::once(project.headers.as_slice())
         .chain(folders.iter().map(|f| f.headers.as_slice()))
@@ -1048,6 +1104,101 @@ mod tests {
         assert_eq!(asked, 1);
         assert_eq!(prepared.url, "http://localhost/123?q=yes");
         assert!(prepared.missing.is_empty());
+    }
+
+    #[test]
+    fn url_preview_uses_environment_and_query_rules_without_prompting() {
+        let p = project_with_host("https://example.test/api?old=1#ignored");
+        let request = Request {
+            url: "{{host}}/{{ $date | unix }}#tail".into(),
+            query: vec![
+                KeyValue::new("q", "a b/猫"),
+                KeyValue {
+                    enabled: false,
+                    ..KeyValue::new("off", "x")
+                },
+                KeyValue::new("when", "{{ $date | unix }}"),
+                KeyValue::new("ask", "{{ $prompt('Value #') }}"),
+            ],
+            ..Request::default()
+        };
+        let preview = preview_url(&p, &request, &Responses::default());
+        assert!(preview.url.starts_with("https://example.test/api?old=1&"));
+        assert!(preview.url.contains("q=a%20b%2F%E7%8C%AB"));
+        let timestamp = preview.url.split("when=").nth(1).unwrap().split('&').next().unwrap();
+        assert!(timestamp.parse::<i64>().is_ok());
+        assert!(
+            preview
+                .url
+                .contains("ask=%7B%7B%20%24prompt%28%27Value%20%23%27%29%20%7D%7D")
+        );
+        assert_eq!(preview.missing, ["$prompt('Value #')"]);
+
+        let path_prompt = Request {
+            url: "https://example.test/{{ $prompt('Ticket #') }}#ignored".into(),
+            ..Request::default()
+        };
+        let preview = preview_url(&p, &path_prompt, &Responses::default());
+        assert_eq!(preview.url, "https://example.test/{{ $prompt('Ticket #') }}");
+        assert_eq!(preview.missing, ["$prompt('Ticket #')"]);
+    }
+
+    #[test]
+    fn url_preview_reads_only_fresh_project_matched_response_values() {
+        let mut p = project_with_host("https://example.test");
+        p.requests.push(Request {
+            name: "Token".into(),
+            url: "https://unused".into(),
+            ..Request::default()
+        });
+        let cache = Responses::default();
+        assert!(cache.store(
+            &p,
+            "Token",
+            &Response {
+                status: 200,
+                reason: "OK".into(),
+                headers: vec![],
+                body: br#"{"id":"abc"}"#.to_vec(),
+                truncated: false,
+                elapsed: Duration::ZERO,
+            },
+        ));
+        let request = Request {
+            url: "{{host}}/{{ $response('Token', '$.id') }}".into(),
+            ..Request::default()
+        };
+        assert_eq!(preview_url(&p, &request, &cache).url, "https://example.test/abc");
+
+        let expired = Request {
+            url: "{{ $response('Token', '$.id', 0) }}".into(),
+            ..Request::default()
+        };
+        assert_eq!(
+            preview_url(&p, &expired, &cache).missing,
+            ["$response('Token', '$.id', 0)"]
+        );
+
+        p.environments[0].values["host"] = Value::String("https://changed.test".into());
+        assert_eq!(
+            preview_url(&p, &request, &cache).missing,
+            ["$response('Token', '$.id')"]
+        );
+    }
+
+    #[test]
+    fn url_preview_ignores_invalid_headers_auth_and_body_files() {
+        let p = project_with_host("https://example.test");
+        let request = Request {
+            url: "{{host}}/items".into(),
+            headers: vec![KeyValue::new("Bad Header", "{{ $prompt('Never') }}")],
+            auth: Auth::OAuth2(Default::default()),
+            body: Body::File("/missing".into()),
+            ..Request::default()
+        };
+        let preview = preview_url(&p, &request, &Responses::default());
+        assert_eq!(preview.url, "https://example.test/items");
+        assert!(preview.missing.is_empty());
     }
 
     #[test]

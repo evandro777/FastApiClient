@@ -154,6 +154,66 @@ component About inherits Rectangle {
     }
 }
 
+component UrlPreview inherits Rectangle {
+    in property <string> url;
+    in property <string> missing;
+    callback dismiss();
+    background: Family.scrim;
+    init => { keys.focus(); }
+
+    keys := FocusScope {
+        TouchArea { clicked => { root.dismiss(); } }
+        capture-key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.dismiss();
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            width: min(620px, parent.width - 32px);
+            height: box.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Palette.background;
+            border-radius: Family.radius;
+            border-width: 1px;
+            border-color: Palette.border;
+            TouchArea { }
+            box := VerticalLayout {
+                padding: 16px;
+                spacing: 10px;
+                Text { text: @tr("URL preview"); font-size: Family.page-title; font-weight: Family.page-weight; }
+                TextInput {
+                    text: root.url;
+                    single-line: false;
+                    read-only: true;
+                    wrap: word-wrap;
+                    color: Palette.foreground;
+                    selection-background-color: Palette.selection-background;
+                    selection-foreground-color: Palette.selection-foreground;
+                    height: 220px;
+                    init => { self.focus(); }
+                }
+                if root.missing != "": Text {
+                    text: @tr("Incomplete preview. Unresolved expressions: {}", root.missing);
+                    color: Family.warning;
+                    wrap: word-wrap;
+                }
+                Text {
+                    text: @tr("Date functions are evaluated again when you send.");
+                    color: Family.muted;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    Button { text: @tr("Close"); primary: true; clicked => { root.dismiss(); } }
+                }
+            }
+        }
+    }
+}
+
 // Shown instead of Main when the settings cannot be loaded safely: a desktop launch has no terminal to print to.
 export component StartupError inherits Window {
     in property <string> detail;
@@ -270,6 +330,9 @@ export component Main inherits Window {
     in property <[string]> methods;
     in-out property <int> method-index: 0;
     in-out property <string> url;
+    in-out property <bool> url-preview-open: false;
+    in property <string> url-preview;
+    in property <string> url-preview-missing;
     in-out property <int> body-type: 0; // 0 none, 1 form data, 2 form URL, 3 JSON, 4 XML, 5 file
     in-out property <string> body-text;
     in property <Validation> body-validation;
@@ -319,6 +382,7 @@ export component Main inherits Window {
     callback open-external(string);
 
     callback send();
+    callback preview-url();
     callback cancel-send();
     // The user agreed to the "send a file" dialog (prompt kind 8).
     callback send-confirmed();
@@ -532,6 +596,10 @@ export component Main inherits Window {
                     if root.sending: GhostButton {
                         text: @tr("Cancel request");
                         clicked => { root.cancel-send(); }
+                    }
+                    if !root.sending: Button {
+                        text: @tr("Preview URL");
+                        clicked => { root.preview-url(); }
                     }
                     if !root.sending: Button {
                         text: @tr("Send");
@@ -962,6 +1030,13 @@ export component Main inherits Window {
         version: root.version;
         dismiss => { root.about-open = false; sidebar.focus-tree(); }
         open-website => { root.open-website(); }
+    }
+    if root.url-preview-open: UrlPreview {
+        width: root.width;
+        height: root.height;
+        url: root.url-preview;
+        missing: root.url-preview-missing;
+        dismiss => { root.url-preview-open = false; sidebar.focus-tree(); }
     }
     if root.envs-open: EnvEditor {
         width: root.width;

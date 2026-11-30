@@ -145,6 +145,89 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
     ui.window().dispatch_event(slint::platform::WindowEvent::CloseRequested);
     assert!(c.generation.load(Ordering::SeqCst) > generation);
     assert!(c.send_state.lock().unwrap().sends.is_empty());
+    url_preview_uses_unsaved_editor_without_flushing();
+}
+
+fn url_preview_uses_unsaved_editor_without_flushing() {
+    let ui = Main::new().unwrap();
+    let mut project = Project::new("Preview");
+    project.environments.push(Environment {
+        name: "local".into(),
+        values: serde_json::json!({ "host": "https://preview.example" }),
+        ..Default::default()
+    });
+    project.active_env = "local".into();
+    project.requests.push(fastapiclient_core::model::Request {
+        name: "Draft".into(),
+        url: "http://stored.example".into(),
+        ..Default::default()
+    });
+    let project_snapshot = project.clone();
+    let mut ws = Workspace::new(vec![project]);
+    ws.sel = Some(Sel {
+        project: 0,
+        folder: None,
+        request: Some(0),
+    });
+    let c = Ctx {
+        app: Rc::new(RefCell::new(App {
+            ws,
+            persist: false,
+            dirty: HashSet::new(),
+        })),
+        tables: std::array::from_fn(|_| Rc::new(VecModel::default())),
+        methods: Rc::new(VecModel::default()),
+        tree: Rc::new(VecModel::default()),
+        export_rows: Rc::new(VecModel::default()),
+        generation: Arc::default(),
+        responses: Arc::default(),
+        dialogs: Arc::default(),
+        progress_timer: Rc::new(RefCell::new(slint::Timer::default())),
+        send_state: Arc::default(),
+        view_key: Arc::default(),
+        cache_epochs: Arc::default(),
+    };
+    ui.set_tree_rows(c.tree.clone().into());
+    wire(&ui, &c, Settings::default());
+    refresh(&ui, &c, true);
+    let cached_response = Response {
+        status: 200,
+        reason: "OK".into(),
+        headers: vec![],
+        body: br#"{"token":"kept"}"#.to_vec(),
+        truncated: false,
+        elapsed: Duration::ZERO,
+    };
+    assert!(c.responses.store(&project_snapshot, "Cached", &cached_response));
+
+    let generation = c.generation.load(Ordering::SeqCst);
+    ui.set_url("{{host}}/draft".into());
+    c.tables[0].set_row_data(
+        0,
+        KeyValueRow {
+            enabled: true,
+            key: "q".into(),
+            value: "draft value".into(),
+            description: "".into(),
+        },
+    );
+    ui.invoke_preview_url();
+
+    assert!(ui.get_url_preview_open());
+    assert_eq!(ui.get_url_preview(), "https://preview.example/draft?q=draft%20value");
+    let app = c.app.borrow();
+    let request = &app.ws.projects[0].requests[0];
+    assert_eq!(request.url, "http://stored.example");
+    assert!(request.query.is_empty());
+    assert!(app.dirty.is_empty());
+    drop(app);
+    assert_eq!(c.generation.load(Ordering::SeqCst), generation);
+    assert!(c.send_state.lock().unwrap().sends.is_empty());
+    assert!(!ui.get_prompt_open());
+    assert!(matches!(
+        c.responses.lookup(&project_snapshot, "$response('Cached', '$.token')", true),
+        fastapiclient_core::chain::Lookup::Value(value) if value == "kept"
+    ));
 }
 
 pub fn request_switch_keeps_responses(events: &Receiver<Box<dyn FnOnce() + Send>>) {

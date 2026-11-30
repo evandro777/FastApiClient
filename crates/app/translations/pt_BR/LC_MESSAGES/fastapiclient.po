@@ -332,6 +332,26 @@ msgid "Send"
 msgstr "Enviar"
 
 msgctxt "Main"
+msgid "Preview URL"
+msgstr "Pré-visualizar URL"
+
+msgctxt "Main"
+msgid "URL preview"
+msgstr "Prévia da URL"
+
+msgctxt "Main"
+msgid "Incomplete preview. Unresolved expressions: {}"
+msgstr "Prévia incompleta. Expressões não resolvidas: {}"
+
+msgctxt "Main"
+msgid "Date functions are evaluated again when you send."
+msgstr "As funções de data são avaliadas novamente ao enviar."
+
+msgctxt "Main"
+msgid "Close"
+msgstr "Fechar"
+
+msgctxt "Main"
 msgid "Cancel request"
 msgstr "Cancelar requisição"
 
