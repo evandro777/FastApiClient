@@ -17,6 +17,8 @@ syntect = { version = "5.3", default-features = false, features = ["parsing", "d
 # parent-window support: the dialog is not modal, which is fine here.
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
 slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "software-renderer-systemfonts", "compat-1-2", "unstable-winit-030", "unstable-fontique-012"] }
+# `instance::raise` switches workspace; already in the tree through winit.
+x11rb = "0.13"
 
 [build-dependencies]
 slint-build = "1.19"

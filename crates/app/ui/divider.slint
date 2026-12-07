@@ -1,4 +1,5 @@
 import { Palette } from "std-widgets.slint";
+import { Family } from "family.slint";
 
 // The pointer is grabbed by TouchArea until release; window coordinates survive moving the handle itself.
 export component Divider inherits Rectangle {
@@ -20,7 +21,7 @@ export component Divider inherits Rectangle {
         y: root.vertical ? 0px : (parent.height - self.height) / 2;
         width: root.vertical ? 1px : parent.width;
         height: root.vertical ? parent.height : 1px;
-        background: touch.has-hover || touch.pressed || keys.has-focus ? Palette.accent-background : Palette.border;
+        background: touch.has-hover || touch.pressed || keys.has-focus ? Palette.accent-background : Family.hairline;
     }
     keys := FocusScope {
         key-pressed(event) => {

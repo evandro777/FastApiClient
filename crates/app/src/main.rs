@@ -387,7 +387,9 @@ fn main() {
             }
         }
     });
-    ui.run().unwrap();
+    ui.show().unwrap();
+    instance::activate_when_mapped(&ui);
+    slint::run_event_loop().unwrap();
 }
 
 /// A window of its own, because Main needs settings: a desktop launch has no terminal to print the reason to.
@@ -1798,8 +1800,10 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                 }
                 if app.persist {
                     let mut settings = settings.borrow_mut();
-                    let size = ui.window().size().to_logical(ui.window().scale_factor());
-                    (settings.width, settings.height) = (size.width.round() as u32, size.height.round() as u32);
+                    settings.maximized = ui.window().is_maximized();
+                    if let Some((w, h, x, y)) = instance::normal_geometry(ui.window()) {
+                        (settings.width, settings.height, settings.x, settings.y) = (w, h, Some(x), Some(y));
+                    }
                     let sel = app.ws.sel;
                     settings.last_project = sel
                         .and_then(|s| app.ws.projects.get(s.project))
@@ -1830,9 +1834,10 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             slint::CloseRequestResponse::HideWindow
         }
     });
-    let (width, height) = (settings.borrow().width, settings.borrow().height);
-    ui.window()
-        .set_size(slint::LogicalSize::new(width as f32, height as f32));
+    {
+        let s = settings.borrow();
+        instance::place(ui.window(), (s.width, s.height), s.x.zip(s.y), s.maximized);
+    }
 }
 
 fn show_response(ui: &Main, r: &Response) {

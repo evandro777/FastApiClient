@@ -18,6 +18,10 @@ pub struct Settings {
     pub language: String,
     pub width: u32,
     pub height: u32,
+    /// Top-left of the normal (not maximized) window; `None` lets the window manager choose.
+    pub x: Option<i32>,
+    pub y: Option<i32>,
+    pub maximized: bool,
     /// Id of the project that was selected when the app closed; "" for none.
     pub last_project: String,
     pub last_folder: Option<usize>,
@@ -38,6 +42,9 @@ impl Default for Settings {
             language: String::new(),
             width: 1000,
             height: 700,
+            x: None,
+            y: None,
+            maximized: false,
             last_project: String::new(),
             last_folder: None,
             last_request: None,

@@ -121,7 +121,7 @@ After a debug build, `python3 dev/check-payload-editor.py` checks indentation, v
 `$XDG_DATA_HOME/FastApiClient/settings.toml` (defaults to `~/.local/share/FastApiClient`; in the Flatpak under `~/.var/app/<app-id>/data/`):
 
 - `language`: `""` follows the system locale; otherwise a code such as `"pt_BR"`.
-- `width`, `height`: the window size.
+- `width`, `height`, `x`, `y`, `maximized`: the window size, position and maximized state, saved when the app exits (a maximized window keeps the last normal size and position). The position is ignored on Wayland.
 - `sidebar_width`: preferred sidebar width in logical pixels (default `300`, minimum `260`). The workspace retains at least 584 px.
 - `request_split`: preferred request fraction of the space below the request tabs (default `0.5`). Request and response retain at least 140 px and 180 px respectively, growing for visible controls. Window resizing clamps displayed sizes without changing these preferences. Both positions save on normal close alongside the window size.
 - `indent_spaces`: `4` (default) or `2`, labeled **Indent spaces** in Preferences.
