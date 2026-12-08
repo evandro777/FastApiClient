@@ -49,6 +49,8 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
     assert_eq!(c.tree.row_count(), 1);
 
     creation(&ui, &c);
+    contract_drafts(&ui, &c);
+    case_values(&ui, &c);
     save_recovery(&ui, &c);
     deletion_failures(&ui, &c);
     failed_manual_refresh(&ui, &c, events);
@@ -111,7 +113,7 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
     ui.invoke_send();
     pump(&|| ui.get_prompt_open());
     assert_eq!(ui.get_send_prompt_title(), "Host", "new Send must forget answers");
-    ui.invoke_select(0, -1, 1);
+    ui.invoke_select(0, -1, 1, -1);
     assert!(!ui.get_prompt_open());
     assert!(!ui.get_sending());
     ui.invoke_send_prompt_reply(true, "stale".into());
@@ -124,16 +126,16 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
     assert_eq!(ui.get_error_kind(), -1);
 
     // A prompt publication already queued when selection changes must never open its dialog.
-    ui.invoke_select(0, -1, 0);
+    ui.invoke_select(0, -1, 0, -1);
     ui.invoke_send();
     let queued = events.recv_timeout(Duration::from_secs(10)).expect("queued prompt");
-    ui.invoke_select(0, -1, 1);
+    ui.invoke_select(0, -1, 1, -1);
     queued();
     pump_send_done(&first);
     assert!(!ui.get_prompt_open());
     assert_eq!(ui.get_error_kind(), -1);
 
-    ui.invoke_select(0, -1, 0);
+    ui.invoke_select(0, -1, 0, -1);
     assert_eq!(
         ui.get_error_kind(),
         11,
@@ -316,7 +318,7 @@ pub fn request_switch_keeps_responses(events: &Receiver<Box<dyn FnOnce() + Send>
     accepted_a
         .recv_timeout(Duration::from_secs(10))
         .expect("request A started");
-    ui.invoke_select(0, -1, 1);
+    ui.invoke_select(0, -1, 1, -1);
     ui.invoke_send();
     accepted_b
         .recv_timeout(Duration::from_secs(10))
@@ -331,7 +333,7 @@ pub fn request_switch_keeps_responses(events: &Receiver<Box<dyn FnOnce() + Send>
     assert!(ui.get_has_response());
     assert!(ui.get_response_body().contains("B"));
 
-    ui.invoke_select(0, -1, 0);
+    ui.invoke_select(0, -1, 0, -1);
     assert!(ui.get_sending(), "returning to A restores its active Send");
     release_a.send(()).unwrap();
     let deadline = std::time::Instant::now() + Duration::from_secs(10);
@@ -343,7 +345,7 @@ pub fn request_switch_keeps_responses(events: &Receiver<Box<dyn FnOnce() + Send>
     assert!(ui.get_has_response());
     assert!(ui.get_response_body().contains("A"));
 
-    ui.invoke_select(0, -1, 1);
+    ui.invoke_select(0, -1, 1, -1);
     assert!(ui.get_has_response());
     assert!(ui.get_response_body().contains("B"));
     ui.invoke_env_activated(0);
@@ -384,7 +386,7 @@ pub fn request_switch_keeps_responses(events: &Receiver<Box<dyn FnOnce() + Send>
         request: 0,
     };
     c.app.borrow_mut().ws = Workspace::new(vec![project]);
-    ui.invoke_select(0, -1, 0);
+    ui.invoke_select(0, -1, 0, -1);
     ui.invoke_send();
     accepted_token
         .recv_timeout(Duration::from_secs(10))
@@ -394,7 +396,7 @@ pub fn request_switch_keeps_responses(events: &Receiver<Box<dyn FnOnce() + Send>
         c.send_state.lock().unwrap().sends.contains_key(&needs),
         "creating a request cancelled a running Send"
     );
-    ui.invoke_select(0, -1, 2);
+    ui.invoke_select(0, -1, 2, -1);
     ui.set_url("http://localhost:9/edited".into());
     flush(&ui, &c);
     release_token.send(()).unwrap();
@@ -406,11 +408,11 @@ pub fn request_switch_keeps_responses(events: &Receiver<Box<dyn FnOnce() + Send>
     }
     server_token.join().unwrap();
     assert_eq!(ui.get_error_kind(), -1, "another request's outcome was shown here");
-    ui.invoke_select(0, -1, 0);
+    ui.invoke_select(0, -1, 0, -1);
     assert_eq!(ui.get_error_kind(), 10, "the stopped Send was not reported");
     assert!(!ui.get_has_response());
     ui.invoke_new_folder("Later".into());
-    ui.invoke_select(0, -1, 0);
+    ui.invoke_select(0, -1, 0, -1);
     assert_eq!(
         ui.get_error_kind(),
         10,
@@ -426,7 +428,7 @@ pub fn request_switch_keeps_responses(events: &Receiver<Box<dyn FnOnce() + Send>
 
     let editing = ui.global::<crate::CodeEditing>();
     editing.invoke_undo_push(0, "another request's body".into(), 0, 0);
-    ui.invoke_select(0, -1, 2);
+    ui.invoke_select(0, -1, 2, -1);
     assert_eq!(
         editing.invoke_undo_pop(0).anchor,
         -1,
@@ -612,7 +614,7 @@ fn creation(ui: &Main, c: &Ctx) {
         Body::Json("unsaved body".into())
     );
     assert_eq!(ui.get_selected_name(), default_name(ui, 2));
-    ui.invoke_select(0, -1, -1);
+    ui.invoke_select(0, -1, -1, -1);
     ui.invoke_new_folder(default_name(ui, 1));
     assert_eq!(c.app.borrow().ws.projects[0].folders.len(), 1);
     assert_eq!(c.app.borrow().ws.projects[0].folders[0].parent, None);
@@ -621,7 +623,7 @@ fn creation(ui: &Main, c: &Ctx) {
     assert_eq!(c.app.borrow().ws.projects[0].folders[1].parent, Some(0));
     assert_eq!(ui.get_selected_name(), "Nested");
     for folder in [0, 1] {
-        ui.invoke_select(0, folder, -1);
+        ui.invoke_select(0, folder, -1, -1);
         ui.invoke_new_request("  Custom  ".into());
         let app = c.app.borrow();
         let requests = &app.ws.projects[0].folders[folder as usize].requests;
@@ -633,10 +635,92 @@ fn creation(ui: &Main, c: &Ctx) {
     assert_eq!(ui.get_selected_name(), "Renamed");
     ui.invoke_delete_selected();
     assert!(c.app.borrow().ws.projects[0].folders[1].requests.is_empty());
-    ui.invoke_select(0, -1, -1);
+    ui.invoke_select(0, -1, -1, -1);
     ui.invoke_new_request("  Root  ".into());
     assert_eq!(c.app.borrow().ws.projects[0].requests.len(), 3);
     assert_eq!(ui.get_selected_name(), "Root");
+}
+
+/// Typing in Source only dirties the project, and nothing is published while a draft or errors are there.
+fn contract_drafts(ui: &Main, c: &Ctx) {
+    let mut project = Project::new("Contract");
+    let valid = serde_json::json!({"openapi": "3.1.0", "info": {"title": "T", "version": "1"}, "paths": {}});
+    project.openapi = Some(valid.clone());
+    project.openapi_format = "json".into();
+    c.app.borrow_mut().ws = Workspace::new(vec![project]);
+    c.app.borrow_mut().ws.select_project(0);
+    refresh(ui, c, true);
+    let state = ui.global::<ContractState>();
+    state.invoke_open(2);
+
+    let generation = c.generation.load(Ordering::SeqCst);
+    c.app.borrow_mut().persist = true;
+    state.invoke_edited("{".into());
+    assert_eq!(c.app.borrow().dirty.len(), 1);
+    assert_eq!(c.app.borrow().ws.projects[0].openapi_draft.as_deref(), Some("{"));
+    assert_eq!(c.generation.load(Ordering::SeqCst), generation);
+    c.app.borrow_mut().persist = false;
+    c.app.borrow_mut().dirty.clear();
+
+    let dir = std::env::temp_dir().join(format!("fastapiclient-gate-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    ui.set_transfer_mode(0);
+    ui.set_transfer_format(2);
+    ui.set_transfer_path(dir.display().to_string().into());
+    c.export_rows.set_vec(vec![ExportRow {
+        name: "Contract".into(),
+        checked: true,
+    }]);
+    transfer::run(ui, c);
+    assert_eq!(ui.get_transfer_kind(), 25);
+    {
+        let project = &mut c.app.borrow_mut().ws.projects[0];
+        project.openapi_draft = None;
+        project.openapi = Some(serde_json::json!({"openapi": "3.1.0"}));
+    }
+    transfer::run(ui, c);
+    assert_eq!(ui.get_transfer_kind(), 26);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    c.app.borrow_mut().ws.projects[0].openapi = Some(valid);
+    transfer::run(ui, c);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+
+    contract_view::check_rejects_stale_results(ui);
+}
+
+/// The state follows the editor before anything is saved, and a path value stays with its case.
+fn case_values(ui: &Main, c: &Ctx) {
+    let source = r#"{"openapi":"3.1.0","info":{"title":"T","version":"1"},"servers":[{"url":"https://e.test"}],"paths":{"/a/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"}}]}}}}"#;
+    let project = openapi::import(source).unwrap().0;
+    c.app.borrow_mut().ws = Workspace::new(vec![project]);
+    c.app.borrow_mut().ws.add_project("Other");
+    c.app.borrow_mut().ws.select(Sel {
+        project: 0,
+        folder: None,
+        request: Some(0),
+    });
+    refresh(ui, c, true);
+    assert_eq!(ui.get_case_state(), 1);
+    // Saving the environment that supplies the value updates the state too.
+    ui.invoke_env_add("local".into());
+    ui.set_env_edit_index(0);
+    ui.invoke_env_save(r#"{"id":"from-env"}"#.into());
+    assert_eq!(ui.get_case_state(), 0);
+    ui.invoke_env_save("{}".into());
+    assert_eq!(ui.get_case_state(), 1);
+    ui.invoke_path_edited(0, "7".into());
+    assert_eq!(ui.get_case_state(), 0);
+    assert!(c.app.borrow().ws.projects[0].requests[0].openapi_path_values.is_empty());
+    flush(ui, c);
+    assert_eq!(
+        c.app.borrow().ws.projects[0].requests[0].openapi_path_values[0].value,
+        "7"
+    );
+    // Another selection must not inherit the rows or the state.
+    c.app.borrow_mut().ws.select_project(1);
+    refresh(ui, c, true);
+    assert_eq!(ui.get_case_state(), -1);
 }
 
 fn save_recovery(ui: &Main, c: &Ctx) {

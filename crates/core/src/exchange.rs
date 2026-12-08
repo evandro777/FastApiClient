@@ -6,10 +6,10 @@ use serde_json::Value;
 use crate::model::{Auth, Body, KeyValue, Project, new_id};
 
 const FORMAT: &str = "fastapiclient-project";
-/// Version 1 holds one project (`project`); version 2 holds all of them (`projects`). A single export stays version
-/// 1, so builds that only know that one still read it; they refuse a version 2 file instead of half-reading it.
+/// Version 1 holds a single project and version 2 is legacy multi-project format. Version 3 carries OpenAPI contracts
+/// in `projects`; older clients refuse it instead of silently dropping the contract fields.
 const SINGLE: u32 = 1;
-const VERSION: u32 = 2;
+const VERSION: u32 = 3;
 
 #[derive(Serialize, Deserialize)]
 struct Envelope {
@@ -31,6 +31,8 @@ pub enum ImportError {
     TooNew(u32),
     /// Project headers cannot represent different GLOBAL_HEADERS for each imported environment.
     EnvironmentHeaders,
+    /// OpenAPI is recognized, but its declared version is outside the supported 3.0/3.1 range.
+    UnsupportedOpenApi(String),
 }
 
 /// Keeps the keys and the shape, drops every value: `{"host": "x", "db": {"port": 1}}` becomes
@@ -72,6 +74,11 @@ fn strip_named_secrets(pairs: &mut [KeyValue]) {
 /// URLs, other fields and text bodies still need review.
 fn without_secrets(project: &Project) -> Project {
     let mut project = project.clone();
+    project.openapi = None;
+    project.openapi_source.clear();
+    project.openapi_format.clear();
+    project.openapi_draft = None;
+    project.openapi_moves.clear();
     for env in &mut project.environments {
         env.values = blank(&env.values);
         // The commented text repeats every value, and its comments can hold more.
@@ -85,6 +92,10 @@ fn without_secrets(project: &Project) -> Project {
     }
     let in_folders = project.folders.iter_mut().flat_map(|f| f.requests.iter_mut());
     for request in project.requests.iter_mut().chain(in_folders) {
+        request.openapi_operation = None;
+        request.openapi_path_parameters.clear();
+        // Unused without the binding, and they are values.
+        request.openapi_path_values.clear();
         strip_secrets(&mut request.auth);
         strip_named_secrets(&mut request.headers);
         strip_named_secrets(&mut request.query);
@@ -101,15 +112,17 @@ fn write(envelope: &Envelope) -> String {
 
 /// With `include_values` false, removes what `without_secrets` lists.
 pub fn export(project: &Project, include_values: bool) -> String {
+    let project = if include_values {
+        project.clone()
+    } else {
+        without_secrets(project)
+    };
+    let has_contract = include_values && project.openapi.is_some();
     write(&Envelope {
         format: FORMAT.into(),
-        version: SINGLE,
-        project: Some(if include_values {
-            project.clone()
-        } else {
-            without_secrets(project)
-        }),
-        projects: vec![],
+        version: if has_contract { VERSION } else { SINGLE },
+        project: (!has_contract).then_some(project.clone()),
+        projects: if has_contract { vec![project] } else { vec![] },
     })
 }
 

@@ -47,6 +47,10 @@ pub enum Error {
     BodyFile(String),
     /// OAuth2 token handling is not wired in yet.
     OAuthPending,
+    /// The imported OpenAPI operation has request behavior the current client cannot reproduce faithfully.
+    OpenApiUnsupported,
+    /// A required OpenAPI parameter has no case or environment value.
+    OpenApiValues,
     Network(String),
     /// A request that `{{ $response(...) }}` needs failed: its name and why.
     Dependency(String, String),
@@ -68,6 +72,8 @@ impl fmt::Display for Error {
             Error::Header(h) => write!(f, "invalid header {h}"),
             Error::BodyFile(e) => write!(f, "cannot read body file {e}"),
             Error::OAuthPending => write!(f, "OAuth2 is not available yet"),
+            Error::OpenApiUnsupported => write!(f, "this OpenAPI operation is not supported for sending"),
+            Error::OpenApiValues => write!(f, "required OpenAPI parameters have no values"),
             Error::Network(e) => write!(f, "{e}"),
             Error::Dependency(n, e) => write!(f, "request {n} failed: {e}"),
             Error::DependencyJson(n) => write!(f, "request {n} did not return a complete JSON response"),
@@ -203,8 +209,7 @@ impl Vars<'_, '_> {
                 let check_age = crate::resolve::args(name, "$response")
                     .and_then(|args| args.into_iter().next())
                     .is_none_or(|request| check_age(&request));
-                let source =
-                    snapshot.get_or_insert_with(|| serde_json::to_vec(project).expect("a project always serializes"));
+                let source = snapshot.get_or_insert_with(|| project.execution_snapshot());
                 match cache.lookup_in(project, source, name, check_age) {
                     Lookup::Value(v) => Some(v),
                     // An unknown request is "undefined"; only a real one is worth fetching.
@@ -237,7 +242,34 @@ impl Vars<'_, '_> {
 
     fn url(&mut self, request: &Request, preserve_unresolved: bool) -> String {
         // Resolve first: '#' can be a literal prompt argument or part of an environment's URL.
-        let mut url = self.sub(&request.url);
+        let mut template = request.url.clone();
+        let path_values: Vec<(String, String)> = request
+            .openapi_path_parameters
+            .iter()
+            .enumerate()
+            .map(|(i, name)| {
+                let expression = format!("{{{{{name}}}}}");
+                let marker = format!("\u{1f}FACPATH{i}\u{1f}");
+                template = template.replace(&expression, &marker);
+                (expression, marker)
+            })
+            .collect();
+        let mut url = self.sub(&template);
+        for (name, (expression, marker)) in request.openapi_path_parameters.iter().zip(path_values) {
+            let own = request
+                .openapi_path_values
+                .iter()
+                .find(|p| &p.key == name && !p.value.is_empty());
+            let source = own.map_or(expression, |p| p.value.clone());
+            let value = self.sub(&source);
+            // An unresolved template stays readable in the preview; everything else is one encoded segment.
+            let replacement = if value == source && source.contains("{{") {
+                value
+            } else {
+                encode(&value)
+            };
+            url = url.replace(&marker, &replacement);
+        }
         let fragment = if preserve_unresolved {
             fragment_start(&url)
         } else {
@@ -389,6 +421,13 @@ pub fn prepare_interactive<'p>(
     check_age: impl Fn(&str) -> bool,
     prompt: Option<&'p mut PromptResolver<'p>>,
 ) -> Result<(Prepared, Vec<String>), Error> {
+    let reasons = crate::openapi::readiness(project, folders, request);
+    if reasons.iter().any(crate::openapi::Reason::blocks) {
+        return Err(Error::OpenApiUnsupported);
+    }
+    if !reasons.is_empty() {
+        return Err(Error::OpenApiValues);
+    }
     let mut v = Vars {
         prompt,
         error: None,
@@ -1528,6 +1567,78 @@ mod tests {
             assert_eq!(response.truncated, size > MAX_BODY);
             server.join().unwrap();
         }
+    }
+
+    #[test]
+    fn openapi_path_values_are_encoded_as_single_segments_and_unsupported_operations_stop() {
+        let mut project = Project::new("OpenAPI");
+        project.openapi = Some(json!({"paths": {"/records/{id}": {"get": {}}}}));
+        project.environments.push(Environment {
+            name: "local".into(),
+            values: json!({"id": "a/b #猫"}),
+            ..Environment::default()
+        });
+        project.active_env = "local".into();
+        let request = Request {
+            url: "https://api.example.test/records/{{id}}".into(),
+            openapi_operation: Some("/paths/~1records~1{id}/get".into()),
+            openapi_path_parameters: vec!["id".into()],
+            ..Request::default()
+        };
+        assert_eq!(
+            prepare(&project, &[], &request).unwrap().url,
+            "https://api.example.test/records/a%2Fb%20%23%E7%8C%AB"
+        );
+
+        project.openapi.as_mut().unwrap()["paths"]["/records/{id}"]["get"]["requestBody"] = json!({"required": true});
+        assert!(matches!(
+            prepare(&project, &[], &request),
+            Err(Error::OpenApiUnsupported)
+        ));
+    }
+
+    #[test]
+    fn openapi_relative_servers_and_path_examples_use_the_import_environment() {
+        let source = r#"{"openapi":"3.1.0","info":{"title":"Demo","version":"1"},"paths":{"/records/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"},"example":"a/b"}]}}}}"#;
+        let (mut project, _, _, _) = crate::openapi::import(source).unwrap();
+        let request = project.requests[0].clone();
+        assert!(matches!(prepare(&project, &[], &request), Err(Error::OpenApiValues)));
+        project.environments[0].values["_openapi_server"] = "https://api.example.test".into();
+        assert_eq!(
+            prepare(&project, &[], &request).unwrap().url,
+            "https://api.example.test/records/a%2Fb"
+        );
+    }
+
+    #[test]
+    fn each_case_sends_its_own_path_value_and_deferred_values_are_not_missing() {
+        let source = r#"{"openapi":"3.1.0","info":{"title":"D","version":"1"},"servers":[{"url":"https://e.test"}],"paths":{"/r/{id}":{"get":{"parameters":[{"name":"id","in":"path","required":true,"schema":{"type":"string"},"example":"a/b"},{"name":"q","in":"query","required":true,"schema":{"type":"string"}}]}}}}"#;
+        let (mut project, ..) = crate::openapi::import(source).unwrap();
+        let mut request = project.requests[0].clone();
+        request.query[0].value = "{{ $prompt('Q') }}".into();
+        assert!(crate::openapi::readiness(&project, &[], &request).is_empty());
+        let preview = preview_url(&project, &request, &Responses::default());
+        assert!(preview.url.starts_with("https://e.test/r/a%2Fb?q="), "{}", preview.url);
+
+        // Without its own value the case reads the environment, as projects saved before did.
+        request.openapi_path_values.clear();
+        request.query[0].value = "1".into();
+        assert!(matches!(prepare(&project, &[], &request), Err(Error::OpenApiValues)));
+        project.environments = vec![Environment {
+            name: "e".into(),
+            values: json!({"id": "shared", "own": "x y"}),
+            ..Environment::default()
+        }];
+        project.active_env = "e".into();
+        assert_eq!(
+            prepare(&project, &[], &request).unwrap().url,
+            "https://e.test/r/shared?q=1"
+        );
+        request.openapi_path_values = vec![KeyValue::new("id", "{{own}}")];
+        assert_eq!(
+            prepare(&project, &[], &request).unwrap().url,
+            "https://e.test/r/x%20y?q=1"
+        );
     }
 
     fn project_with_host(host: &str) -> Project {

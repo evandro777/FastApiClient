@@ -11,18 +11,23 @@ export struct ExportRow {
 // the format of a file and the file.
 export component Transfer inherits Rectangle {
     in property <bool> exporting; // false: import
-    in-out property <int> format; // import only: 0 FastApiClient, 1 Insomnia V5.1
+    in-out property <int> format; // import: FastApiClient, Insomnia V5.1, OpenAPI; export: native, HTML
     in-out property <string> path; // the folder (export) or the file (import)
+    in property <string> open-html-path;
     in-out property <bool> include-values: false;
     in property <[ExportRow]> export-rows;
     in property <int> selected; // how many rows are ticked
     in property <string> message; // already translated; "" for none
     in property <bool> ok; // the message reports success
-    in property <bool> picking; // the file or folder chooser is open
+    in property <bool> picking; // a file chooser or import worker is active
     callback toggled(int, bool);
     callback browse();
     callback run();
     callback dismiss();
+    callback open-html();
+    callback clear-open();
+    changed path => { root.clear-open(); }
+    changed format => { root.clear-open(); }
     background: Family.scrim;
 
     // `capture-key-pressed` so Escape works while the path field has the focus.
@@ -56,19 +61,25 @@ export component Transfer inherits Rectangle {
                 }
                 Text {
                     text: root.exporting
-                        ? @tr("Saves each ticked project, with its folders, requests and environments, to its own file in the folder.")
+                        ? root.format >= 2
+                            ? @tr("Saves the contract of each ticked OpenAPI project. An untouched document in its original format is saved as imported; otherwise comments and layout may change.")
+                            : root.format == 1
+                            ? @tr("Creates a self-contained HTML documentation file for each ticked OpenAPI project.")
+                            : @tr("Saves each ticked project, with its folders, requests and environments, to its own file in the folder.")
                         : root.format == 1
                         ? @tr("Adds the folders, requests and environments of an Insomnia v5 export (YAML) as a new project.")
+                        : root.format == 2
+                        ? @tr("Imports a local OpenAPI 3.0 or 3.1 JSON or YAML document as a new project.")
                         : @tr("Adds the project stored in a file as a new project.");
                     wrap: word-wrap;
                 }
-                if !root.exporting: HorizontalLayout {
+                HorizontalLayout {
                     spacing: 8px;
                     Text { text: @tr("Format"); vertical-alignment: center; }
                     ComboBox {
                         horizontal-stretch: 1;
                         // Product names, not translated.
-                        model: ["FastApiClient", "Insomnia V5.1"];
+                        model: root.exporting ? ["FastApiClient", @tr("HTML documentation"), "OpenAPI JSON", "OpenAPI YAML"] : ["FastApiClient", "Insomnia V5.1", "OpenAPI"];
                         current-index <=> root.format;
                     }
                 }
@@ -102,18 +113,34 @@ export component Transfer inherits Rectangle {
                         clicked => { root.browse(); }
                     }
                 }
-                if root.exporting: CheckBox {
+                if root.exporting && root.format == 0: CheckBox {
                     text: @tr("Include environment values and auth secrets");
                     checked <=> root.include-values;
                 }
-                if root.exporting && !root.include-values: Text {
+                if root.exporting && root.format == 0 && !root.include-values: Text {
                     text: @tr("Environment values, Auth-tab secrets and fields named like a secret (auth, token, password, key…) are cleared. URLs, bodies and other fields may still contain secrets. Review the file before sharing.");
+                    wrap: word-wrap;
+                }
+                if root.exporting && root.format == 0 && !root.include-values: Text {
+                    text: @tr("Retained OpenAPI documents, examples and extensions are omitted from this export.");
+                    wrap: word-wrap;
+                }
+                if root.exporting && root.format == 0 && root.include-values: Text {
+                    text: @tr("Full exports include retained OpenAPI documents, examples and extensions. Review them before sharing.");
+                    wrap: word-wrap;
+                }
+                if root.exporting && root.format >= 1: Text {
+                    text: @tr("The file includes contract examples and extensions. Review them before sharing.");
                     wrap: word-wrap;
                 }
                 if root.message != "": Text {
                     text: root.message;
                     wrap: word-wrap;
                     color: root.ok ? Family.success : Family.danger;
+                }
+                if root.open-html-path != "": Button {
+                    text: @tr("Open in browser");
+                    clicked => { root.open-html(); }
                 }
                 HorizontalLayout {
                     alignment: end;
@@ -122,7 +149,7 @@ export component Transfer inherits Rectangle {
                     Button {
                         text: root.exporting ? @tr("Export") : @tr("Import");
                         primary: true;
-                        enabled: !root.exporting || root.selected > 0;
+                        enabled: !root.picking && (!root.exporting || root.selected > 0);
                         clicked => { root.run(); }
                     }
                 }

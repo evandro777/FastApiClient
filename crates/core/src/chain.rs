@@ -112,7 +112,7 @@ impl Responses {
 
     /// Forget a response before refreshing it, including when sending fails without an HTTP response.
     pub fn invalidate(&self, project: &Project, request: &str) -> Result<(), Error> {
-        let source = serde_json::to_vec(project).expect("a project always serializes");
+        let source = project.execution_snapshot();
         let mut cache = self.cache.lock().unwrap();
         self.check_current()?;
         if let Some(entry) = cache
@@ -139,9 +139,7 @@ impl Responses {
 
     fn store_checked(&self, project: &Project, request: &str, r: &Response) -> Result<bool, Error> {
         self.check_current()?;
-        let source = serde_json::to_vec(project)
-            .expect("a project always serializes")
-            .into_boxed_slice();
+        let source = project.execution_snapshot().into_boxed_slice();
         let valid = (200..300).contains(&r.status)
             && !r.truncated
             && r.body.len() <= http::MAX_BODY
@@ -206,12 +204,7 @@ impl Responses {
     /// name of an environment variable holding the seconds; one that cannot be read counts as expired, so a token is
     /// never reused past a limit that cannot be checked.
     pub fn lookup(&self, project: &Project, expr: &str, check_age: bool) -> Lookup {
-        self.lookup_in(
-            project,
-            &serde_json::to_vec(project).expect("a project always serializes"),
-            expr,
-            check_age,
-        )
+        self.lookup_in(project, &project.execution_snapshot(), expr, check_age)
     }
 
     /// `lookup` with the project's serialized form already made: one Send resolves many tokens of one project.

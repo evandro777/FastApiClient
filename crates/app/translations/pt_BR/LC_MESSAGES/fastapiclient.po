@@ -23,6 +23,262 @@ msgctxt "Main"
 msgid "Resize sidebar"
 msgstr "Redimensionar barra lateral"
 
+msgctxt "Sidebar"
+msgid "Project details"
+msgstr "Detalhes do projeto"
+
+msgctxt "Design"
+msgid "API info"
+msgstr "Informações da API"
+
+msgctxt "Design"
+msgid "Add section"
+msgstr "Adicionar seção"
+
+msgctxt "Design"
+msgid "Add"
+msgstr "Adicionar"
+
+msgctxt "Design"
+msgid "Boolean"
+msgstr "Booleano"
+
+msgctxt "Design"
+msgid "Components"
+msgstr "Componentes"
+
+msgctxt "Design"
+msgid "Document"
+msgstr "Documento"
+
+msgctxt "Design"
+msgid "Fix the draft in Source before editing it here."
+msgstr "Corrija o rascunho em Fonte antes de editá-lo aqui."
+
+msgctxt "Design"
+msgid "List"
+msgstr "Lista"
+
+msgctxt "Design"
+msgid "New field name"
+msgstr "Nome do novo campo"
+
+msgctxt "Design"
+msgid "Not a number: the value was not changed."
+msgstr "Não é um número: o valor não foi alterado."
+
+msgctxt "Design"
+msgid "Nothing here yet."
+msgstr "Nada aqui ainda."
+
+msgctxt "Design"
+msgid "Number"
+msgstr "Número"
+
+msgctxt "Design"
+msgid "Object"
+msgstr "Objeto"
+
+msgctxt "Design"
+msgid "Operation"
+msgstr "Operação"
+
+msgctxt "Design"
+msgid "Paths"
+msgstr "Caminhos"
+
+msgctxt "Design"
+msgid "Security"
+msgstr "Segurança"
+
+msgctxt "Design"
+msgid "Servers"
+msgstr "Servidores"
+
+msgctxt "Design"
+msgid "Text"
+msgstr "Texto"
+
+msgctxt "Design"
+msgid "That name is empty or already used."
+msgstr "Esse nome está vazio ou já está em uso."
+
+msgctxt "Design"
+msgid "The contract does not have this section."
+msgstr "O contrato não tem esta seção."
+
+msgctxt "Design"
+msgid "Up"
+msgstr "Acima"
+
+msgctxt "DraftBar"
+msgid "1 error"
+msgstr "1 erro"
+
+msgctxt "DraftBar"
+msgid "1 warning"
+msgstr "1 aviso"
+
+msgctxt "DraftBar"
+msgid "Apply"
+msgstr "Aplicar"
+
+msgctxt "DraftBar"
+msgid "Checking…"
+msgstr "Verificando…"
+
+msgctxt "DraftBar"
+msgid "Discard draft"
+msgstr "Descartar rascunho"
+
+msgctxt "DraftBar"
+msgid "No unapplied changes."
+msgstr "Nenhuma alteração pendente."
+
+msgctxt "DraftBar"
+msgid "The draft does not parse."
+msgstr "Não foi possível interpretar o rascunho."
+
+msgctxt "DraftBar"
+msgid "The draft is valid and not applied yet."
+msgstr "O rascunho é válido e ainda não foi aplicado."
+
+msgctxt "DraftBar"
+msgid "{} errors"
+msgstr "{} erros"
+
+msgctxt "DraftBar"
+msgid "{} warnings"
+msgstr "{} avisos"
+
+msgctxt "FieldLine"
+msgid "1 item"
+msgstr "1 item"
+
+msgctxt "FieldLine"
+msgid "Open"
+msgstr "Abrir"
+
+msgctxt "FieldLine"
+msgid "Remove"
+msgstr "Remover"
+
+msgctxt "FieldLine"
+msgid "Rename"
+msgstr "Renomear"
+
+msgctxt "FieldLine"
+msgid "{} items"
+msgstr "{} itens"
+
+msgctxt "Main"
+msgid "Path values"
+msgstr "Valores do caminho"
+
+msgctxt "Main"
+msgid "From the environment"
+msgstr "Do ambiente"
+
+msgctxt "Main"
+msgid "Ready"
+msgstr "Pronta"
+
+msgctxt "Main"
+msgid "Needs values"
+msgstr "Faltam valores"
+
+msgctxt "Main"
+msgid "Cannot send yet"
+msgstr "Ainda não pode ser enviada"
+
+msgctxt "Tr"
+msgid "The operation is no longer in the contract."
+msgstr "A operação não está mais no contrato."
+
+msgctxt "Tr"
+msgid "Request bodies from the contract are not supported yet."
+msgstr "Corpos de requisição do contrato ainda não são compatíveis."
+
+msgctxt "Tr"
+msgid "The operation's security is not supported yet."
+msgstr "A segurança da operação ainda não é compatível."
+
+msgctxt "Tr"
+msgid "Server variables are not supported yet."
+msgstr "Variáveis de servidor ainda não são compatíveis."
+
+msgctxt "Tr"
+msgid "The URL does not match the operation."
+msgstr "A URL não corresponde à operação."
+
+msgctxt "Tr"
+msgid "Parameter {} cannot be sent yet."
+msgstr "O parâmetro {} ainda não pode ser enviado."
+
+msgctxt "Tr"
+msgid "Set _openapi_server to an http or https address in the active environment."
+msgstr "Defina _openapi_server com um endereço http ou https no ambiente ativo."
+
+msgctxt "Tr"
+msgid "Path value {} is missing."
+msgstr "Falta o valor de caminho {}."
+
+msgctxt "Tr"
+msgid "Query parameter {} is missing."
+msgstr "Falta o parâmetro de consulta {}."
+
+msgctxt "Tr"
+msgid "Header {} is missing."
+msgstr "Falta o cabeçalho {}."
+
+msgctxt "Main"
+msgid "Apply the draft?"
+msgstr "Aplicar o rascunho?"
+
+msgctxt "Main"
+msgid "Apply"
+msgstr "Aplicar"
+
+msgctxt "Main"
+msgid "Design"
+msgstr "Design"
+
+msgctxt "Main"
+msgid "Docs"
+msgstr "Documentação"
+
+msgctxt "Main"
+msgid "Settings"
+msgstr "Configurações"
+
+msgctxt "Main"
+msgid "Source"
+msgstr "Fonte"
+
+msgctxt "Main"
+msgid "Try"
+msgstr "Testar"
+
+msgctxt "Main"
+msgid "These docs show the applied contract. There is an unapplied draft in Source."
+msgstr "Esta documentação mostra o contrato aplicado. Há um rascunho não aplicado em Fonte."
+
+msgctxt "Main"
+msgid "These operations are no longer in the contract. Their cases (count in brackets) will be kept as unbound requests:\n{}"
+msgstr "Estas operações não estão mais no contrato. Os casos delas (quantidade entre parênteses) serão mantidos como requisições sem vínculo:\n{}"
+
+msgctxt "Tr"
+msgid "\"{}\" has an unapplied draft. Apply or discard it in Source first. Nothing was saved."
+msgstr "\"{}\" tem um rascunho não aplicado. Aplique ou descarte em Fonte antes. Nada foi salvo."
+
+msgctxt "Tr"
+msgid "The contract of \"{}\" has errors, listed in Source. Nothing was saved."
+msgstr "O contrato de \"{}\" tem erros, listados em Fonte. Nada foi salvo."
+
+msgctxt "ManageMenu"
+msgid "Project details"
+msgstr "Detalhes do projeto"
+
 msgctxt "Main"
 msgid "Resize request and response"
 msgstr "Redimensionar requisição e resposta"
@@ -183,6 +439,14 @@ msgctxt "Tr"
 msgid "This request uploads the file {} to {}. Only send it if you trust that server."
 msgstr "Esta requisição envia o arquivo {} para {}. Envie apenas se você confiar nesse servidor."
 
+msgctxt "Tr"
+msgid "This OpenAPI operation needs a body, security, reference or parameter behavior that FastApiClient cannot send yet."
+msgstr "Esta operação OpenAPI exige um corpo, segurança, referência ou comportamento de parâmetro que o FastApiClient ainda não pode enviar."
+
+msgctxt "Tr"
+msgid "Fill the required OpenAPI parameters in Params or the active environment before sending."
+msgstr "Preencha os parâmetros OpenAPI obrigatórios em Parâmetros ou no ambiente ativo antes de enviar."
+
 msgctxt "VarList"
 msgid "No variables in the active environment"
 msgstr "Nenhuma variável no ambiente ativo"
@@ -190,6 +454,22 @@ msgstr "Nenhuma variável no ambiente ativo"
 msgctxt "Tr"
 msgid "Saved to {}"
 msgstr "Salvo em {}"
+
+msgctxt "Tr"
+msgid "OpenAPI version {} is not supported. Import requires OpenAPI 3.0.x or 3.1.x."
+msgstr "A versão OpenAPI {} não é compatível. A importação requer OpenAPI 3.0.x ou 3.1.x."
+
+msgctxt "Tr"
+msgid "Imported OpenAPI project \"{}\". Ready: {}; need values: {}; cannot send yet: {}."
+msgstr "Projeto OpenAPI \"{}\" importado. Prontas: {}; precisam de valores: {}; não podem ser enviadas ainda: {}."
+
+msgctxt "Tr"
+msgid "Could not parse the OpenAPI document: {}"
+msgstr "Não foi possível interpretar o documento OpenAPI: {}"
+
+msgctxt "Tr"
+msgid "This file is not an OpenAPI document."
+msgstr "Este arquivo não é um documento OpenAPI."
 
 msgctxt "Tr"
 msgid "Imported the project \"{}\"."
@@ -636,6 +916,86 @@ msgid "Adds the folders, requests and environments of an Insomnia v5 export (YAM
 msgstr "Adiciona as pastas, requisições e ambientes de uma exportação v5 do Insomnia (YAML) como um novo projeto."
 
 msgctxt "Transfer"
+msgid "Imports a local OpenAPI 3.0 or 3.1 JSON or YAML document as a new project."
+msgstr "Importa um documento OpenAPI 3.0 ou 3.1 local, em JSON ou YAML, como um novo projeto."
+
+msgctxt "Transfer"
+msgid "Creates a self-contained HTML documentation file for each ticked OpenAPI project."
+msgstr "Cria um arquivo HTML autossuficiente de documentação para cada projeto OpenAPI marcado."
+
+msgctxt "Transfer"
+msgid "The file includes contract examples and extensions. Review them before sharing."
+msgstr "O arquivo inclui exemplos e extensões do contrato. Revise-os antes de compartilhar."
+
+msgctxt "Transfer"
+msgid "Saves the contract of each ticked OpenAPI project. An untouched document in its original format is saved as imported; otherwise comments and layout may change."
+msgstr "Salva o contrato de cada projeto OpenAPI marcado. Um documento não alterado, no formato original, é salvo como foi importado; caso contrário, comentários e layout podem mudar."
+
+msgctxt "Tr"
+msgid "Parameters (* required)"
+msgstr "Parâmetros (* obrigatório)"
+
+msgctxt "Tr"
+msgid "Request body"
+msgstr "Corpo da requisição"
+
+msgctxt "Tr"
+msgid "Responses"
+msgstr "Respostas"
+
+msgctxt "Tr"
+msgid "Security"
+msgstr "Segurança"
+
+msgctxt "Tr"
+msgid "Servers"
+msgstr "Servidores"
+
+msgctxt "Tr"
+msgid "External references (not loaded)"
+msgstr "Referências externas (não carregadas)"
+
+msgctxt "Main"
+msgid "Could not open the documentation preview: {}"
+msgstr "Não foi possível abrir a prévia da documentação: {}"
+
+msgctxt "Main"
+msgid "{} · {}"
+msgstr "{} · {}"
+
+msgctxt "Main"
+msgid "Preview docs"
+msgstr "Prévia dos docs"
+
+msgctxt "Main"
+msgid "Export docs"
+msgstr "Exportar docs"
+
+msgctxt "Main"
+msgid "New case"
+msgstr "Novo caso"
+
+msgctxt "Main"
+msgid "This operation has no documentation yet."
+msgstr "Esta operação ainda não tem documentação."
+
+msgctxt "Sidebar"
+msgid "Unbound requests"
+msgstr "Requisições sem vínculo"
+
+msgctxt "Sidebar"
+msgid "Other"
+msgstr "Outros"
+
+msgctxt "Transfer"
+msgid "Open in browser"
+msgstr "Abrir no navegador"
+
+msgctxt "Transfer"
+msgid "HTML documentation"
+msgstr "Documentação HTML"
+
+msgctxt "Transfer"
 msgid "Saves each ticked project, with its folders, requests and environments, to its own file in the folder."
 msgstr "Salva cada projeto marcado, com suas pastas, requisições e ambientes, em um arquivo próprio na pasta."
 
@@ -660,6 +1020,14 @@ msgid "Environment values, Auth-tab secrets and fields named like a secret (auth
 msgstr "Os valores dos ambientes, os segredos da aba Autenticação e os campos com nome de segredo (auth, token, password, key…) são apagados. URLs, corpos e outros campos ainda podem conter segredos. Revise o arquivo antes de compartilhar."
 
 msgctxt "Transfer"
+msgid "Retained OpenAPI documents, examples and extensions are omitted from this export."
+msgstr "Documentos OpenAPI retidos, exemplos e extensões são omitidos desta exportação."
+
+msgctxt "Transfer"
+msgid "Full exports include retained OpenAPI documents, examples and extensions. Review them before sharing."
+msgstr "Exportações completas incluem documentos OpenAPI retidos, exemplos e extensões. Revise-os antes de compartilhar."
+
+msgctxt "Transfer"
 msgid "Close"
 msgstr "Fechar"
 
@@ -670,6 +1038,14 @@ msgstr "Exportar"
 msgctxt "Transfer"
 msgid "Import"
 msgstr "Importar"
+
+msgctxt "Tr"
+msgid "Documentation and OpenAPI export require an OpenAPI project. Nothing was saved."
+msgstr "A exportação de documentação e de OpenAPI requer um projeto OpenAPI. Nada foi salvo."
+
+msgctxt "Tr"
+msgid "Could not open the HTML documentation in a browser: {}"
+msgstr "Não foi possível abrir a documentação HTML no navegador: {}"
 
 msgctxt "Sidebar"
 msgid "Manage"

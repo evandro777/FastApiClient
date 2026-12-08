@@ -170,6 +170,10 @@ fn request(item: &Value) -> Request {
         headers,
         auth: if api_key(a).is_some() { Auth::None } else { auth(a) },
         body: item.get("body").map_or(Body::None, body),
+        openapi_operation: None,
+        openapi_path_parameters: vec![],
+        openapi_path_values: vec![],
+        openapi_server_required: false,
     }
 }
 

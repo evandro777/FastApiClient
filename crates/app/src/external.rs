@@ -37,7 +37,7 @@ fn remove_old_in(dir: &std::path::Path) {
         return;
     };
     for path in entries.flatten().map(|e| e.path()) {
-        if path.file_stem().is_some_and(|s| s == "response") {
+        if path.file_stem().is_some_and(|s| s == "response" || s == "preview") {
             let _ = std::fs::remove_file(path);
         }
     }
@@ -45,10 +45,19 @@ fn remove_old_in(dir: &std::path::Path) {
 
 /// One fixed file there, overwritten each time.
 pub fn open_external(text: &str) -> std::io::Result<()> {
+    open(&format!("response.{}", guess_ext(text)), text)
+}
+
+/// Only for HTML this app rendered itself (it escapes everything): server text never goes to a browser.
+pub fn open_docs(html: &str) -> std::io::Result<()> {
+    open("preview.html", html)
+}
+
+fn open(name: &str, text: &str) -> std::io::Result<()> {
     let dir = response_dir()?;
-    // A response can hold a token, so the file is private like the projects.
+    // A response or a contract can hold a token, so the file is private like the projects.
     fastapiclient_core::files::create_private_dir(&dir)?;
-    let file = dir.join(format!("response.{}", guess_ext(text)));
+    let file = dir.join(name);
     fastapiclient_core::files::write_private(&file, text)?;
     let mut child = std::process::Command::new("xdg-open").arg(file).spawn()?;
     // Reaped on a thread, or every call would leave a zombie in this long-lived process.

@@ -1,11 +1,15 @@
 use fastapiclient_core::{
     chain::{self, Responses},
+    contract,
     http::{self, Error, Response},
     model::{Body, EnvError, Environment, Folder, Project},
+    openapi::{self, Reason},
+    openapi_html,
     settings::Settings,
     store,
     workspace::{Deleted, Kind, Node, Sel, Workspace},
 };
+use serde_json::Value;
 use slint::{Model, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
@@ -22,6 +26,7 @@ slint::include_modules!();
 
 #[cfg(test)]
 mod app_tests;
+mod contract_view;
 mod editor;
 mod external;
 mod fixtures;
@@ -36,7 +41,8 @@ mod validation;
 use editor::{Methods, ensure_blank};
 
 /// The three key/value tables of the editor: query, headers, form body (the order `kv-edited` uses).
-type Tables = [Rc<VecModel<KeyValueRow>>; 3];
+/// Query, headers, form fields, and a bound case's path values (fixed keys, no blank row).
+type Tables = [Rc<VecModel<KeyValueRow>>; 4];
 
 struct App {
     ws: Workspace,
@@ -204,6 +210,7 @@ fn main() {
     ui.set_query_rows(c.tables[0].clone().into());
     ui.set_header_rows(c.tables[1].clone().into());
     ui.set_form_rows(c.tables[2].clone().into());
+    ui.set_path_rows(c.tables[3].clone().into());
     // Only fails when no translation matches; the source strings are English anyway.
     let _ = slint::select_bundled_translation(&language(&settings));
     wire(&ui, &c, settings);
@@ -289,6 +296,11 @@ fn main() {
             refresh(&ui, &c, false);
         }
         Ok("prompt") if fixture_run => fixtures::prompt(&ui),
+        Ok(p @ ("design" | "source" | "source-syntax" | "source-errors" | "reconcile" | "docs-draft"))
+            if fixture_run =>
+        {
+            fixtures::contract(&ui, p, fixture_mode.unwrap_or(1) as u8);
+        }
         Ok("url-preview") if fixture_run => {
             ui.set_url_preview(
                 "https://api.example.com/v1/organizations/fast-apps/projects/fast-api-client/users?limit=200&sort=updated_at&include=profile%2Cmetadata&filter=all-active-users".into(),
@@ -309,7 +321,7 @@ fn main() {
             let weak = ui.as_weak();
             slint::Timer::single_shot(Duration::from_millis(200), move || {
                 let ui = weak.unwrap();
-                ui.invoke_select(0, 0, -1);
+                ui.invoke_select(0, 0, -1, -1);
                 ui.set_preview_folder_menu(true);
             });
         }
@@ -351,15 +363,27 @@ fn main() {
                 fixtures::env_error(&ui);
             }
         }
-        Ok(p @ ("export" | "import" | "insomnia" | "import-headers" | "import-auth")) => {
-            // 0 export, 1 import, 2 import with the Insomnia format picked.
+        Ok(
+            p @ ("export" | "export-html" | "export-openapi" | "import" | "insomnia" | "openapi" | "import-headers"
+            | "import-auth"),
+        ) => {
+            // 0 export, 1 import, 2 import with Insomnia, 3 import with OpenAPI, 4 HTML export, 5 OpenAPI export.
             let dialog = match p {
                 "export" => 0,
+                "export-html" => 4,
+                "export-openapi" => 5,
                 "import" => 1,
+                "insomnia" => 2,
+                "openapi" => 3,
                 _ => 2,
             };
-            transfer::prepare(&ui, &c, dialog.min(1));
-            ui.set_transfer_format(i32::from(dialog == 2));
+            transfer::prepare(&ui, &c, if dialog >= 4 { 0 } else { dialog.min(1) });
+            ui.set_transfer_format(match dialog {
+                2 | 4 => 1,
+                5 => 3,
+                3 => 2,
+                _ => 0,
+            });
             ui.set_transfer_open(true);
             if let Some(mode) = fixture_mode {
                 fixtures::transfer(&ui, mode, dialog);
@@ -610,6 +634,17 @@ fn kind_number(k: Kind) -> i32 {
         Kind::Project => 0,
         Kind::Folder => 1,
         Kind::Request => 2,
+        Kind::Operation => 3,
+        Kind::Tag => 4,
+        Kind::Unbound => 5,
+    }
+}
+
+/// Opens a tree row: a contract operation, or the folder or request `sel` names.
+fn open_row(ws: &mut Workspace, sel: Sel, operation: Option<usize>) -> bool {
+    match operation {
+        Some(index) => ws.select_operation(sel.project, index),
+        None => ws.select(sel),
     }
 }
 
@@ -629,6 +664,9 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
     if project_id != ui.get_filter_project_id().as_str() {
         ui.set_request_filter("".into());
         ui.set_filter_project_id(project_id.into());
+        let contract = ui.global::<ContractState>();
+        contract.set_view(0);
+        contract.set_pointer("/info".into());
     }
     let rows: Vec<TreeRow> = app
         .ws
@@ -643,11 +681,63 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
             project: t.sel.project as i32,
             folder: index(t.sel.folder),
             request: index(t.sel.request),
+            operation: index(t.operation),
         })
         .collect();
-    let kind = app.ws.sel.map_or(-1, |s| kind_number(s.kind()));
+    let operation = app.ws.operation().map(str::to_owned);
+    let kind = app
+        .ws
+        .sel
+        .map_or(-1, |s| if operation.is_some() { 3 } else { kind_number(s.kind()) });
+    {
+        let document = app
+            .ws
+            .sel
+            .and_then(|s| app.ws.projects.get(s.project))
+            .and_then(|p| p.openapi.as_ref());
+        let (mut method, mut path, mut blocks) = (String::new(), String::new(), vec![]);
+        if let Some((document, pointer)) = document.zip(operation.as_deref())
+            && let Some(o) = openapi::operations(document).into_iter().find(|o| o.pointer == pointer)
+        {
+            (method, path) = (o.method.to_ascii_uppercase(), o.path.to_owned());
+            blocks = openapi::docs(document, pointer)
+                .into_iter()
+                .map(|(section, text)| DocBlock {
+                    section,
+                    text: text.into(),
+                })
+                .collect();
+        }
+        ui.set_operation_method(method.into());
+        ui.set_operation_path(path.into());
+        ui.set_operation_docs(ModelRc::new(VecModel::from(blocks)));
+        ui.set_docs_error("".into());
+    }
     ui.set_selected_kind(kind);
     ui.set_selected_name(app.ws.name().unwrap_or("").into());
+    let selected_project = app.ws.sel.and_then(|sel| app.ws.projects.get(sel.project));
+    let openapi = selected_project.and_then(|project| project.openapi.as_ref());
+    ui.set_has_contract(openapi.is_some());
+    let info = |key| {
+        openapi
+            .and_then(|doc| doc.pointer(key))
+            .and_then(Value::as_str)
+            .unwrap_or("")
+    };
+    ui.set_openapi_api_title(info("/info/title").into());
+    ui.set_openapi_api_version(info("/info/version").into());
+    let bound = app.ws.sel.zip(selected_project).is_some_and(|(sel, project)| {
+        let requests = match sel.folder {
+            Some(folder) => project.folders.get(folder).map(|f| &f.requests),
+            None => Some(&project.requests),
+        };
+        let request = sel.request.zip(requests).and_then(|(r, list)| list.get(r));
+        request
+            .and_then(|r| r.openapi_operation.as_deref())
+            .zip(openapi)
+            .is_some_and(|(pointer, doc)| doc.pointer(pointer).is_some())
+    });
+    ui.set_openapi_bound_request(bound);
     if reload {
         ui.set_delete_error("".into());
         // Whatever was opened starts on its first tab: Params for a request, Auth for a folder or project (the
@@ -674,6 +764,7 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
     sync_tree(&c.tree, rows);
     if reload {
         reset_request_view(ui, c);
+        contract_view::load(ui, c);
     }
 }
 
@@ -752,6 +843,52 @@ fn reset_request_view(ui: &Main, c: &Ctx) {
     }
     ui.set_open_error("".into());
     render_request_view(ui, c);
+    show_readiness(ui, c);
+}
+
+/// Judges the selected case as the editor holds it, without saving, against the applied contract Send uses. Only the
+/// selected one: doing this for every tree row would cost on every click.
+fn show_readiness(ui: &Main, c: &Ctx) {
+    let reasons = {
+        let app = c.app.borrow();
+        app.ws.request_parts().and_then(|(project, folders, saved)| {
+            saved.openapi_operation.as_ref()?;
+            project.openapi.as_ref()?;
+            let mut request = saved.clone();
+            editor::store(ui, &c.tables, &c.methods, Node::Request(&mut request));
+            Some(openapi::readiness(project, &folders, &request))
+        })
+    };
+    let Some(reasons) = reasons else {
+        ui.set_case_state(-1);
+        ui.set_case_reasons("".into());
+        return;
+    };
+    let tr = ui.global::<Tr>();
+    let lines: Vec<String> = reasons
+        .iter()
+        .map(|reason| {
+            let (kind, name) = match reason {
+                Reason::OperationGone => (0, ""),
+                Reason::Body => (1, ""),
+                Reason::Security => (2, ""),
+                Reason::ServerVariables => (3, ""),
+                Reason::Url => (4, ""),
+                Reason::Parameter(name) => (5, name.as_str()),
+                Reason::Server => (6, ""),
+                Reason::PathValue(name) => (7, name.as_str()),
+                Reason::QueryValue(name) => (8, name.as_str()),
+                Reason::HeaderValue(name) => (9, name.as_str()),
+            };
+            tr.invoke_case_reason(kind, name.into()).into()
+        })
+        .collect();
+    ui.set_case_state(if reasons.iter().any(Reason::blocks) {
+        2
+    } else {
+        i32::from(!reasons.is_empty())
+    });
+    ui.set_case_reasons(lines.join(" ").into());
 }
 
 fn clear_live_progress(ui: &Main, c: &Ctx) {
@@ -984,20 +1121,63 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
 
     ui.on_select({
         let (weak, c) = (ui.as_weak(), c.clone());
-        move |project, folder, request| {
+        move |project, folder, request, operation| {
             let ui = weak.unwrap();
             let sel = Sel {
                 project: project as usize,
                 folder: usize::try_from(folder).ok(),
                 request: usize::try_from(request).ok(),
             };
-            if c.app.borrow().ws.sel == Some(sel) {
-                return;
+            let operation = usize::try_from(operation).ok();
+            // Picking a row leaves Design or Source, also for the row already open.
+            ui.global::<ContractState>().set_view(0);
+            {
+                let app = c.app.borrow();
+                if operation.is_none() && app.ws.operation().is_none() && app.ws.sel == Some(sel) {
+                    return;
+                }
             }
             flush(&ui, &c);
-            if c.app.borrow_mut().ws.select(sel) {
+            let opened = open_row(&mut c.app.borrow_mut().ws, sel, operation);
+            if opened {
                 refresh(&ui, &c, true);
             }
+        }
+    });
+    ui.on_new_case({
+        let (weak, c) = (ui.as_weak(), c.clone());
+        move || {
+            let ui = weak.unwrap();
+            {
+                let mut app = c.app.borrow_mut();
+                let Some(i) = app.ws.add_case() else { return };
+                forget_response_values(&c, &app.ws.projects[i].id);
+                save(&ui, &mut app, i);
+            }
+            refresh(&ui, &c, true);
+        }
+    });
+    ui.on_preview_docs({
+        let (weak, c) = (ui.as_weak(), c.clone());
+        move || {
+            let ui = weak.unwrap();
+            flush(&ui, &c);
+            // A draft is what the user sees, so it is what gets previewed, marked as one; never the older contract.
+            let html = {
+                let app = c.app.borrow();
+                let Some(project) = app.ws.sel.and_then(|s| app.ws.projects.get(s.project)) else {
+                    return;
+                };
+                match (&project.openapi_draft, &project.openapi) {
+                    (Some(draft), _) => contract::parse(draft).map(|(doc, _)| openapi_html::render_draft(&doc)),
+                    (None, Some(doc)) => Ok(openapi_html::render(doc)),
+                    (None, None) => return,
+                }
+            };
+            let error = html
+                .and_then(|html| external::open_docs(&html).map_err(|e| e.to_string()))
+                .err();
+            ui.set_docs_error(error.unwrap_or_default().into());
         }
     });
     // Up/Down in the tree: the row above or below the selected one, in the order shown.
@@ -1007,19 +1187,21 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             let ui = weak.unwrap();
             let target = {
                 let app = c.app.borrow();
-                let tree = app.ws.filtered_tree(&ui.get_request_filter());
-                match tree.iter().position(|t| t.selected) {
+                let mut tree = app.ws.filtered_tree(&ui.get_request_filter());
+                // Contract headings are not selectable.
+                tree.retain(|t| !matches!(t.kind, Kind::Tag | Kind::Unbound));
+                let at = match tree.iter().position(|t| t.selected) {
                     // With the project itself open (no row highlighted), Down goes to the first row.
-                    None => tree.first().filter(|_| delta > 0).map(|t| t.sel),
-                    Some(at) => usize::try_from(at as i32 + delta)
-                        .ok()
-                        .and_then(|i| tree.get(i))
-                        .map(|t| t.sel),
-                }
+                    None => (delta > 0).then_some(0),
+                    Some(at) => usize::try_from(at as i32 + delta).ok(),
+                };
+                at.and_then(|i| tree.get(i)).map(|t| (t.sel, t.operation))
             };
-            let Some(sel) = target else { return };
+            let Some((sel, operation)) = target else { return };
+            ui.global::<ContractState>().set_view(0);
             flush(&ui, &c);
-            if c.app.borrow_mut().ws.select(sel) {
+            let opened = open_row(&mut c.app.borrow_mut().ws, sel, operation);
+            if opened {
                 refresh(&ui, &c, true);
             }
         }
@@ -1167,7 +1349,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             refresh(&ui, &c, true);
         }
     });
-    // Opens the project itself (its shared headers and auth); it has no row in the tree.
+    // Opens the project details; the project itself has no row in the tree.
     ui.on_global_config({
         let (weak, c) = (ui.as_weak(), c.clone());
         move || {
@@ -1177,10 +1359,26 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             };
             flush(&ui, &c);
             if c.app.borrow_mut().ws.select_project(project) {
+                let has_openapi = c
+                    .app
+                    .borrow()
+                    .ws
+                    .projects
+                    .get(project)
+                    .is_some_and(|p| p.openapi.is_some());
                 refresh(&ui, &c, true);
+                if has_openapi {
+                    ui.global::<ContractState>().set_pointer("/info".into());
+                    ui.global::<ContractState>().invoke_open(1);
+                }
             }
         }
     });
+    ui.on_rename_field({
+        let (weak, c) = (ui.as_weak(), c.clone());
+        move |name| contract_view::rename(&weak.unwrap(), &c, &name)
+    });
+    contract_view::wire(ui, c);
     ui.on_delete_selected({
         let (weak, c) = (ui.as_weak(), c.clone());
         move || {
@@ -1188,6 +1386,10 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             // No flush: the editor holds the node that is about to disappear.
             {
                 let mut app = c.app.borrow_mut();
+                // An operation's selection is the project itself, which must not go with it.
+                if app.ws.operation().is_some() {
+                    return;
+                }
                 if app.ws.sel.is_some_and(|s| s.kind() == Kind::Project) {
                     if !delete_project(&ui, &mut app, &c) {
                         return;
@@ -1394,27 +1596,48 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
         let weak = ui.as_weak();
         move || transfer::browse(&weak.unwrap())
     });
+    ui.on_transfer_open_html({
+        let weak = ui.as_weak();
+        move || transfer::open_html(&weak.unwrap())
+    });
     ui.on_transfer_run({
         let (weak, c) = (ui.as_weak(), c.clone());
         move || transfer::run(&weak.unwrap(), &c)
     });
+    ui.on_transfer_complete({
+        let (weak, c) = (ui.as_weak(), c.clone());
+        move |result| transfer::complete(&weak.unwrap(), &c, &result)
+    });
     ui.on_kv_edited({
-        let tables = c.tables.clone();
+        let (weak, c) = (ui.as_weak(), c.clone());
         move |table, index, row| {
-            let t = &tables[table as usize];
+            let t = &c.tables[table as usize];
             if (index as usize) < t.row_count() {
                 t.set_row_data(index as usize, row);
                 ensure_blank(t);
+                show_readiness(&weak.unwrap(), &c);
             }
         }
     });
     ui.on_kv_removed({
-        let tables = c.tables.clone();
+        let (weak, c) = (ui.as_weak(), c.clone());
         move |table, index| {
-            let t = &tables[table as usize];
+            let t = &c.tables[table as usize];
             if (index as usize) < t.row_count() {
                 t.remove(index as usize);
                 ensure_blank(t);
+                show_readiness(&weak.unwrap(), &c);
+            }
+        }
+    });
+    ui.on_path_edited({
+        let (weak, c) = (ui.as_weak(), c.clone());
+        move |index, value| {
+            let t = &c.tables[3];
+            if let Some(mut row) = t.row_data(index as usize) {
+                row.value = value;
+                t.set_row_data(index as usize, row);
+                show_readiness(&weak.unwrap(), &c);
             }
         }
     });
@@ -1872,6 +2095,8 @@ fn show_error(ui: &Main, e: Error) {
         Error::Header(h) => (2, h, String::new()),
         Error::BodyFile(d) => (3, d, String::new()),
         Error::OAuthPending => (4, String::new(), String::new()),
+        Error::OpenApiUnsupported => (12, String::new(), String::new()),
+        Error::OpenApiValues => (13, String::new(), String::new()),
         Error::Network(d) => (5, d, String::new()),
         Error::Dependency(name, d) => (6, d, name),
         Error::DependencyJson(name) => (8, String::new(), name),

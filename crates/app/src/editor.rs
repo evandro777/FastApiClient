@@ -131,6 +131,17 @@ pub fn load(ui: &Main, t: &Tables, methods: &VecModel<SharedString>, node: Node<
             set_rows(&t[1], &r.headers);
             load_auth(ui, &r.auth);
             load_body(ui, t, &r.body);
+            let value = |name: &String| r.openapi_path_values.iter().find(|p| &p.key == name);
+            t[3].set_vec(
+                (r.openapi_path_parameters.iter())
+                    .map(|name| KeyValueRow {
+                        enabled: true,
+                        key: name.into(),
+                        value: value(name).map_or("", |p| &p.value).into(),
+                        description: value(name).map_or("", |p| &p.description).into(),
+                    })
+                    .collect::<Vec<_>>(),
+            );
         }
     }
 }
@@ -162,6 +173,11 @@ pub fn store(ui: &Main, t: &Tables, methods: &VecModel<SharedString>, node: Node
                 headers: rows(&t[1]),
                 auth: read_auth(ui, &r.auth),
                 body: read_body(ui, t),
+                openapi_operation: r.openapi_operation.clone(),
+                openapi_path_parameters: r.openapi_path_parameters.clone(),
+                // An empty field is "from the environment", not a stored value.
+                openapi_path_values: rows(&t[3]).into_iter().filter(|p| !p.value.is_empty()).collect(),
+                openapi_server_required: r.openapi_server_required,
             };
             let changed = *r != new;
             *r = new;

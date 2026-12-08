@@ -75,6 +75,16 @@ System deps: `libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev
 - MenuCard (Preferences/Manage) and About must keep both the card and backdrop inside their Escape FocusScope so key events bubble from controls. The Appearance popup consumes the first Escape; the next closes Preferences. `dev/check-dialogs.py` covers this and Tab → Escape in About/Manage.
 - Let row popups close automatically: explicit closure can pass the release to the new prompt's backdrop. Prompt's input refocuses once after init because popup closure restores the old focus.
 
+## OpenAPI workspace
+
+- An open operation is `Workspace::operation()` while `sel` is the project itself (`selected-kind` 3). `current` and `delete` refuse in that state; any new action keyed on `sel.kind() == Project` must check `operation()` first, or it acts on the whole project.
+- Contract edits go only to `openapi_draft` (`core/contract.rs`); `apply` is the one writer of `openapi`. Bindings stay JSON pointers: structured renames/removals under `/paths/` are recorded in `openapi_moves` and rewritten on Apply, and Source edits are matched by method and route shape or confirmed as orphans (prompt kind 13).
+- `contract_view.rs` only marks the project dirty while typing; never route draft edits through `flush`'s changed branch, which would cancel Sends. `ContractState.view` returns to 0 on a tree selection or project change. Source uses undo slot 3. Export refusals are transfer messages 25 (draft) and 26 (errors). Snapshot pages: `design`, `source`, `source-syntax`, `source-errors`, `reconcile`, `docs-draft`.
+- `openapi::readiness` is the one judge of a case: Send, the import counts and the Try banner use it. Never evaluate `$prompt`/`$response` there. A new `Reason` needs a code in `show_readiness` and `Tr.case-reason`. Compute it only for the selected case.
+- `Request::openapi_path_values` holds non-empty values only; an absent one falls back to the environment. Rows live in `Tables[3]` and follow `openapi_path_parameters` (also on cases unbound by Apply, which still send with them). Snapshot page: `try`.
+- `PLAN_OPENAPI_UX.md` remaining: request bodies and security in Try, attach/promote, delete-operation flow, safe Markdown, tailored Design forms.
+- Never pipe `scripts/ui-snapshot.sh` into `head`/`grep -m`: a killed script leaves Xvfb `:99` and the app running, and later snapshots capture that stale window.
+
 ## Translations
 
 - UI strings use `@tr()`; strings built in Rust go through the `Tr` global in `ui/main.slint`. Never `format!` user-visible text in Rust.

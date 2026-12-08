@@ -10,9 +10,10 @@ cd "$(dirname "$0")/.."
 # SELECT=project or SELECT=folder opens a project or folder (headers and auth only) instead of a request;
 # SELECT=other opens the second project (modes with one project fall back to the first).
 # WINDOW_SIZE=900x560 checks the minimum window size; FASTAPICLIENT_THEME=light|dark selects the palette.
-declare -A PAGES=([params]=0 [headers]=1 [body]=2 [auth]=3 [about]=about [menu]=menu [envs]=envs [export]=export [import]=import [insomnia]=insomnia [manage]=manage [sendfile]=sendfile [vars]=vars [validation-json]=validation-json [validation-xml]=validation-xml [validation-dtd]=validation-dtd [payload-errors]=payload-errors [payload-lines]=payload-lines [payload-empty]=payload-empty [highlight-json]=highlight-json [highlight-xml]=highlight-xml [highlight-limit]=highlight-limit [response-raw]=response-raw [response-normal]=response-normal [response-find]=response-find [response-notice]=response-notice)
+declare -A PAGES=([params]=0 [headers]=1 [body]=2 [auth]=3 [about]=about [menu]=menu [envs]=envs [export]=export [export-html]=export-html [import]=import [insomnia]=insomnia [openapi]=openapi [openapi-project]=openapi-project [openapi-docs]=openapi-docs [export-openapi]=export-openapi [manage]=manage [sendfile]=sendfile [vars]=vars [validation-json]=validation-json [validation-xml]=validation-xml [validation-dtd]=validation-dtd [payload-errors]=payload-errors [payload-lines]=payload-lines [payload-empty]=payload-empty [highlight-json]=highlight-json [highlight-xml]=highlight-xml [highlight-limit]=highlight-limit [response-raw]=response-raw [response-normal]=response-normal [response-find]=response-find [response-notice]=response-notice)
 MODES=${MODES:-"empty single many"}
 PAGES[filter]=filter
+for page in design source source-syntax source-errors reconcile docs-draft try; do PAGES[$page]=$page; done
 PAGES[filter-none]=filter-none
 PAGES[prompt]=prompt
 PAGES[url-preview]=url-preview

@@ -125,5 +125,5 @@ export component ManageMenu inherits MenuCard {
     Button { text: @tr("Delete project"); enabled: root.has-project; clicked => { root.delete-project(); } }
     Button { text: @tr("Export"); enabled: root.has-project; clicked => { root.export(); } }
     Button { text: @tr("Import"); clicked => { root.import(); } }
-    Button { text: @tr("Global config"); enabled: root.has-project; clicked => { root.global-config(); } }
+    Button { text: @tr("Project details"); enabled: root.has-project; clicked => { root.global-config(); } }
 }

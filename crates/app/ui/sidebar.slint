@@ -1,17 +1,19 @@
 import { ComboBox, Palette, ScrollView } from "std-widgets.slint";
 import { Family } from "family.slint";
+import { CodeEditing } from "code-edit.slint";
 import { GhostButton, LabeledIconButton, MenuButton, SearchBox } from "controls.slint";
 
 // One line of the project tree. `project`, `folder` and `request` are indexes (-1 = none) that identify the node.
 export struct TreeRow {
     text: string,
     depth: int,
-    kind: int, // 1 folder, 2 request (the project has no row)
+    kind: int, // 1 folder, 2 request, 3 operation, 4 tag, 5 unbound heading (the project has no row)
     method: string,
     selected: bool,
     project: int,
     folder: int,
     request: int,
+    operation: int,
 }
 
 component MethodBadge inherits Text {
@@ -61,11 +63,12 @@ export component Sidebar inherits Rectangle {
     callback env-activated(int);
     callback manage-envs();
     callback send();
-    callback select(int, int, int);
+    callback select(int, int, int, int);
     callback step(int); // Up (-1) or Down (1): select the neighbouring row
     in property <int> selected-index: -1;
     callback menu(); // the burger: opens Preferences
     callback manage(); // opens the Manage menu (projects, import, export, global config)
+    callback global-config();
     callback new-folder();
     callback new-request();
     callback rename();
@@ -102,7 +105,7 @@ export component Sidebar inherits Rectangle {
                 return accept;
             }
             // Asks for confirmation like the context menu does.
-            // Only on a highlighted row: with the project itself open (Global config) there is nothing to delete here.
+            // Only on a highlighted row: with project details open there is nothing to delete here.
             if event.text == Key.Delete && root.selected-index >= 0 {
                 root.delete();
                 return accept;
@@ -159,6 +162,12 @@ export component Sidebar inherits Rectangle {
                     }
                 }
             }
+            GhostButton {
+                width: parent.width - 4px;
+                text: @tr("Project details");
+                enabled: root.project-options.length > 0;
+                clicked => { root.global-config(); }
+            }
             HorizontalLayout {
                 spacing: 4px;
                 ComboBox {
@@ -212,6 +221,8 @@ export component Sidebar inherits Rectangle {
                         property <int> menu-trigger: root.context-menu-trigger;
                         property <int> menu-choice: 0;
                         function open-row-menu(from-keyboard: bool) {
+                            // Contract rows come from the document: there is nothing to rename or delete.
+                            if row.kind > 2 { return; }
                             self.menu-from-keyboard = from-keyboard;
                             self.menu-choice = 0;
                             row-menu.show();
@@ -249,8 +260,8 @@ export component Sidebar inherits Rectangle {
                         // Both buttons select the row; the right one also opens the menu, which then acts on it.
                         touch := TouchArea {
                             pointer-event(e) => {
-                                if e.kind == PointerEventKind.down {
-                                    root.select(row.project, row.folder, row.request);
+                                if e.kind == PointerEventKind.down && row.kind < 4 {
+                                    root.select(row.project, row.folder, row.request, row.operation);
                                     keys.focus();
                                     if e.button == PointerEventButton.right {
                                         row-item.open-row-menu(false);
@@ -328,14 +339,16 @@ export component Sidebar inherits Rectangle {
                             padding-left: 6px + row.depth * 14px;
                             padding-right: 6px;
                             spacing: 6px;
-                            if row.kind == 2: MethodBadge { method: row.method; }
+                            // A case sits under its operation, which already shows the method.
+                            if (row.kind == 2 || row.kind == 3) && row.method != "": MethodBadge { method: row.method; }
                             Text {
-                                text: row.text;
+                                text: row.kind == 5 ? @tr("Unbound requests") : row.kind == 4 && row.text == "" ? @tr("Other") : row.text;
                                 overflow: elide;
                                 min-width: 0px;
                                 horizontal-stretch: 1;
                                 vertical-alignment: center;
-                                font-weight: row.kind == 1 ? 600 : 400;
+                                font-weight: row.kind == 1 || row.kind >= 4 ? 600 : 400;
+                                font-family: row.kind == 3 ? CodeEditing.monospace-family : "";
                                 color: Palette.foreground;
                             }
                         }

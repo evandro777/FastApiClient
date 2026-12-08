@@ -1,7 +1,9 @@
-import { Button, CheckBox, ComboBox, LineEdit, Palette, VerticalBox } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 import { AlertIcon, CloseButton, GhostButton, SearchBox, StepButton, TabBar, TabItem } from "controls.slint";
 import { CodeEdit, CodeEditing, CodeChange, ColorRun, ColorLine, ColoredText } from "code-edit.slint";
 import { EnvEditor } from "env-editor.slint";
+import { ContractState, ContractView, FieldRow } from "contract.slint";
+export { ContractState, FieldRow }
 import { KeyValueRow, KeyValueTable } from "kv-table.slint";
 import { MainMenu, ManageMenu } from "menu.slint";
 import { Prompt } from "prompt.slint";
@@ -19,8 +21,20 @@ export struct Validation { kind: int, detail: string, character: string, line: i
 // A match of the response search: byte offsets into the shown text, and its place among `total` matches.
 export struct Found { start: int, end: int, index: int, total: int }
 
+// One section of an operation's documentation; `section` is a `Tr.doc-heading` number.
+export struct DocBlock { section: int, text: string }
+
 // Strings built in Rust go through this global (never `format!` user-visible text in Rust).
 export global Tr {
+    public pure function doc-heading(section: int) -> string {
+        if section == 1 { return @tr("Parameters (* required)"); }
+        if section == 2 { return @tr("Request body"); }
+        if section == 3 { return @tr("Responses"); }
+        if section == 4 { return @tr("Security"); }
+        if section == 5 { return @tr("Servers"); }
+        if section == 6 { return @tr("External references (not loaded)"); }
+        return "";
+    }
     public pure function payload-validation(body-type: int, result: Validation) -> string {
         if result.kind == 11 { return @tr("Not checked: payload exceeds 64 KiB."); }
         if result.kind == 0 { return @tr("Checking…"); }
@@ -45,6 +59,18 @@ export global Tr {
         return @tr("{} KB", round(bytes / 102.4) / 10);
     }
     public pure function undefined-vars(names: string) -> string { return @tr("Undefined variables: {}", names); }
+    public pure function case-reason(kind: int, name: string) -> string {
+        if kind == 0 { return @tr("The operation is no longer in the contract."); }
+        if kind == 1 { return @tr("Request bodies from the contract are not supported yet."); }
+        if kind == 2 { return @tr("The operation's security is not supported yet."); }
+        if kind == 3 { return @tr("Server variables are not supported yet."); }
+        if kind == 4 { return @tr("The URL does not match the operation."); }
+        if kind == 5 { return @tr("Parameter {} cannot be sent yet.", name); }
+        if kind == 6 { return @tr("Set _openapi_server to an http or https address in the active environment."); }
+        if kind == 7 { return @tr("Path value {} is missing.", name); }
+        if kind == 8 { return @tr("Query parameter {} is missing.", name); }
+        return @tr("Header {} is missing.", name);
+    }
     // Name given to a new item before the user renames it. `kind`: 0 project, 1 folder, 2 request, 3 environment.
     public pure function default-name(kind: int) -> string {
         if kind == 0 { return @tr("New project"); }
@@ -58,8 +84,16 @@ export global Tr {
     // files into the folder `detail`), then the failures: 3 empty path, 14 a file of the export exists (`detail` is
     // its name, nothing was saved), 15 empty folder, 5 cannot write, 6 cannot read, 7 not a project file, 8 invalid
     // JSON, 9 made by a newer version, 10 not an Insomnia v5 export, 11 invalid YAML.
-    public pure function transfer-message(kind: int, detail: string, count: int) -> string {
+    public pure function transfer-message(kind: int, detail: string, count: int, ready: int, unsupported: int) -> string {
         if kind == 16 { return @tr("Import stopped: GLOBAL_HEADERS differ between environments. Use shared header templates with environment variables before importing."); }
+        if kind == 19 { return @tr("OpenAPI version {} is not supported. Import requires OpenAPI 3.0.x or 3.1.x.", detail); }
+        if kind == 20 { return @tr("Imported OpenAPI project \"{}\". Ready: {}; need values: {}; cannot send yet: {}.", detail, ready, count, unsupported); }
+        if kind == 21 { return @tr("Could not parse the OpenAPI document: {}", detail); }
+        if kind == 22 { return @tr("This file is not an OpenAPI document."); }
+        if kind == 23 { return @tr("Documentation and OpenAPI export require an OpenAPI project. Nothing was saved."); }
+        if kind == 25 { return @tr("\"{}\" has an unapplied draft. Apply or discard it in Source first. Nothing was saved.", detail); }
+        if kind == 26 { return @tr("The contract of \"{}\" has errors, listed in Source. Nothing was saved.", detail); }
+        if kind == 24 { return @tr("Could not open the HTML documentation in a browser: {}", detail); }
         if kind == 1 { return @tr("Saved to {}", detail); }
         if kind == 2 { return @tr("Imported the project \"{}\".", detail); }
         if kind == 17 { return @tr("Imported the project \"{}\". 1 login uses a type that is not supported and was set to \"None\": check the Auth tab.", detail); }
@@ -98,6 +132,8 @@ export global Tr {
     public pure function error(kind: int, detail: string, extra: string) -> string {
         if kind == 10 { return @tr("Send stopped because the project changed while it ran. Send again."); }
         if kind == 11 { return @tr("Send stopped: it needed your answer while another request was open. Send again."); }
+        if kind == 12 { return @tr("This OpenAPI operation needs a body, security, reference or parameter behavior that FastApiClient cannot send yet."); }
+        if kind == 13 { return @tr("Fill the required OpenAPI parameters in Params or the active environment before sending."); }
         if kind == 9 { return @tr("Response dependencies exceed the cache limit."); }
         if kind == 8 { return @tr("The request \"{}\" that this one needs did not return a complete JSON response.", extra); }
         if kind == 0 { return @tr("The URL is not valid."); }
@@ -272,6 +308,25 @@ export component Main inherits Window {
     callback filter-edited();
     in property <int> selected-kind: -1;
     in property <string> selected-name;
+    in property <bool> has-contract;
+    in property <string> openapi-api-version;
+    in property <string> openapi-api-title;
+    in property <bool> openapi-bound-request: false;
+    // -1 not a bound case, 0 ready, 1 needs values, 2 cannot send
+    in property <int> case-state: -1;
+    in property <string> case-reasons;
+    in property <[KeyValueRow]> path-rows;
+    callback path-edited(int, string);
+    // Operations that lost their route, listed by the Apply confirmation (prompt kind 13).
+    in property <string> orphaned-list;
+    // The open operation (`selected-kind` 3).
+    in property <string> operation-method;
+    in property <string> operation-path;
+    in property <[DocBlock]> operation-docs;
+    in property <string> docs-error;
+    callback new-case();
+    callback rename-field(string);
+    callback preview-docs();
     in property <string> save-project;
     in property <string> save-error;
     in property <string> failed-delete-project;
@@ -316,11 +371,14 @@ export component Main inherits Window {
     // Export (mode 0) and import (mode 1) dialog. `transfer-kind` is a `Tr.transfer-message` kind, -1 for none.
     in-out property <bool> transfer-open: false;
     in-out property <int> transfer-mode: 0;
-    in-out property <int> transfer-format: 0; // import: 0 FastApiClient, 1 Insomnia V5.1
+    in-out property <int> transfer-format: 0; // import formats, or export format
+    in-out property <string> transfer-html-path;
     in-out property <string> transfer-path; // the folder (export) or the file (import)
     in property <[ExportRow]> export-rows;
     in property <int> transfer-selected: 0; // ticked rows of `export-rows`
     in property <int> transfer-count: 0; // files written, for kind 13
+    in property <int> transfer-ready: 0; // ready OpenAPI operations, for kind 20
+    in property <int> transfer-unsupported: 0; // operations with features retained but not sent, for kind 20
     in-out property <bool> transfer-include: false;
     in-out property <bool> transfer-picking: false;
     in property <int> transfer-kind: -1;
@@ -387,7 +445,7 @@ export component Main inherits Window {
     // The user agreed to the "send a file" dialog (prompt kind 8).
     callback send-confirmed();
     callback open-website();
-    callback select(int, int, int);
+    callback select(int, int, int, int);
     callback step(int);
     in property <int> tree-selected: -1; // position of the selected row in `tree-rows`, -1 for none
     callback project-activated(int);
@@ -399,7 +457,7 @@ export component Main inherits Window {
     callback delete-selected();
     callback rename-project(string);
     callback delete-project();
-    callback global-config(); // opens the selected project itself: its shared headers and auth
+    callback global-config(); // opens the selected project details and shared headers/auth
     callback env-activated(int);
     // Rust prepares the editor (text, index) before the overlay opens.
     callback manage-envs();
@@ -412,7 +470,9 @@ export component Main inherits Window {
     // Rust sets a default path and clears the last message before the dialog opens.
     callback transfer-prepare(int);
     callback transfer-run();
+    callback transfer-complete(string);
     callback transfer-browse();
+    callback transfer-open-html();
     callback export-toggled(int, bool);
     // The first argument is the table: 0 query, 1 headers, 2 form body.
     callback kv-edited(int, int, KeyValueRow);
@@ -444,6 +504,7 @@ export component Main inherits Window {
         if kind == 5 { return @tr("New project"); }
         if kind == 6 { return @tr("Rename project"); }
         if kind == 8 { return @tr("Send a file?"); }
+        if kind == 13 { return @tr("Apply the draft?"); }
         if kind == 1 || kind == 4 || kind == 7 { return @tr("Delete"); }
         return @tr("Rename");
     }
@@ -451,10 +512,14 @@ export component Main inherits Window {
         if kind == 8 { return @tr("Send"); }
         if kind == 2 || kind == 5 || kind == 10 || kind == 11 { return @tr("Create"); }
         if kind == 12 { return @tr("Duplicate"); }
+        if kind == 13 { return @tr("Apply"); }
         if kind == 1 || kind == 4 || kind == 7 { return @tr("Delete"); }
         return @tr("Rename");
     }
     pure function prompt-message(kind: int) -> string {
+        if kind == 13 {
+            return @tr("These operations are no longer in the contract. Their cases (count in brackets) will be kept as unbound requests:\n{}", root.orphaned-list);
+        }
         if kind == 1 { return Tr.delete-message(root.selected-kind, root.selected-name); }
         if kind == 7 { return Tr.delete-message(0, root.project-options[root.project-index]); }
         if kind == 4 { return Tr.delete-env-message(root.env-names[root.env-edit-index]); }
@@ -480,15 +545,16 @@ export component Main inherits Window {
             env-activated(i) => { root.env-activated(i); }
             manage-envs => { root.manage-envs(); root.envs-open = true; }
             send => { root.send(); }
-            select(p, f, r) => { root.select(p, f, r); }
+            select(p, f, r, o) => { root.select(p, f, r, o); }
             selected-index: root.tree-selected;
             step(d) => { root.step(d); }
             manage => { root.manage-open = true; }
+            global-config => { root.global-config(); }
             new-folder => { root.ask-create(true); }
             new-request => { root.ask-create(false); }
             duplicate => { root.ask-duplicate(); }
-            rename => { root.ask-name(); }
-            delete => { root.prompt-kind = 1; root.prompt-open = true; }
+            rename => { if root.selected-kind != 3 { root.ask-name(); } }
+            delete => { if root.selected-kind != 3 { root.prompt-kind = 1; root.prompt-open = true; } }
         }
 
         Divider {
@@ -555,6 +621,103 @@ export component Main inherits Window {
                 color: Family.danger;
                 wrap: word-wrap;
             }
+            if root.docs-error != "": Text {
+                text: @tr("Could not open the documentation preview: {}", root.docs-error);
+                color: Family.danger;
+                wrap: word-wrap;
+            }
+            if root.selected-kind >= 0 && root.has-contract: HorizontalLayout {
+                spacing: 6px;
+                Text {
+                    text: @tr("{} · {}", root.openapi-api-title, root.openapi-api-version);
+                    font-size: Family.title;
+                    font-weight: Family.section-weight;
+                    overflow: elide;
+                    min-width: 0px;
+                    horizontal-stretch: 1;
+                    vertical-alignment: center;
+                }
+                Button { text: @tr("Preview docs"); clicked => { root.preview-docs(); } }
+                Button {
+                    text: @tr("Export docs");
+                    clicked => { root.transfer-prepare(0); root.transfer-format = 1; root.transfer-open = true; }
+                }
+            }
+            if root.selected-kind >= 0 && root.has-contract: TabBar {
+                TabItem {
+                    title: root.selected-kind == 3 ? @tr("Docs") : root.selected-kind == 2 ? @tr("Try") : @tr("Settings");
+                    active: ContractState.view == 0;
+                    clicked => { ContractState.open(0); }
+                }
+                TabItem { title: @tr("Design"); active: ContractState.view == 1; clicked => { ContractState.open(1); } }
+                TabItem {
+                    title: @tr("Source");
+                    dot: ContractState.draft;
+                    active: ContractState.view == 2;
+                    clicked => { ContractState.open(2); }
+                }
+            }
+            if root.selected-kind >= 0 && ContractState.view != 0: ContractView { vertical-stretch: 1; }
+            if root.selected-kind == 3 && ContractState.view == 0: VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 8px;
+                if ContractState.draft: Text {
+                    text: @tr("These docs show the applied contract. There is an unapplied draft in Source.");
+                    color: Family.warning;
+                    wrap: word-wrap;
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: root.operation-method;
+                        color: Family.method-color(root.operation-method);
+                        font-weight: Family.section-weight;
+                        vertical-alignment: center;
+                    }
+                    TextInput {
+                        text: root.operation-path;
+                        read-only: true;
+                        font-family: CodeEditing.monospace-family;
+                        color: Palette.foreground;
+                        selection-background-color: Palette.selection-background;
+                        selection-foreground-color: Palette.selection-foreground;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        vertical-alignment: center;
+                    }
+                    Button { text: @tr("New case"); primary: true; clicked => { root.new-case(); } }
+                }
+                docs-scroll := ScrollView {
+                    vertical-stretch: 1;
+                    VerticalLayout {
+                        alignment: start;
+                        spacing: 6px;
+                        padding-right: 8px;
+                        if root.operation-docs.length == 0: Text {
+                            text: @tr("This operation has no documentation yet.");
+                            color: Family.muted;
+                        }
+                        for block in root.operation-docs: VerticalLayout {
+                            spacing: 4px;
+                            if block.section != 0: Text {
+                                text: Tr.doc-heading(block.section);
+                                font-weight: Family.section-weight;
+                            }
+                            TextInput {
+                                width: docs-scroll.visible-width - 8px;
+                                text: block.text;
+                                read-only: true;
+                                single-line: false;
+                                wrap: word-wrap;
+                                font-family: block.section == 0 ? "" : CodeEditing.monospace-family;
+                                color: Palette.foreground;
+                                selection-background-color: Palette.selection-background;
+                                selection-foreground-color: Palette.selection-foreground;
+                            }
+                        }
+                    }
+                }
+            }
             if root.selected-kind < 0: VerticalLayout {
                 vertical-stretch: 1;
                 alignment: center;
@@ -574,7 +737,7 @@ export component Main inherits Window {
                 }
             }
 
-            if root.selected-kind >= 0: VerticalLayout {
+            if root.selected-kind >= 0 && root.selected-kind != 3 && ContractState.view == 0: VerticalLayout {
                 vertical-stretch: 1;
                 spacing: 8px;
 
@@ -582,11 +745,13 @@ export component Main inherits Window {
                     spacing: 6px;
                     ComboBox {
                         width: 110px;
+                        enabled: !root.openapi-bound-request;
                         model: root.methods;
                         current-index <=> root.method-index;
                     }
                     VarLineEdit {
                         horizontal-stretch: 1;
+                        enabled: !root.openapi-bound-request;
                         var-names: root.var-names;
                         demo-open: root.demo-vars;
                         text <=> root.url;
@@ -605,6 +770,22 @@ export component Main inherits Window {
                         text: @tr("Send");
                         primary: true;
                         clicked => { root.send(); }
+                    }
+                }
+                if root.selected-kind == 2 && root.case-state >= 0: HorizontalLayout {
+                    spacing: 6px;
+                    // The words carry the state; the color only repeats it.
+                    Text {
+                        text: root.case-state == 0 ? @tr("Ready") : root.case-state == 1 ? @tr("Needs values") : @tr("Cannot send yet");
+                        color: root.case-state == 0 ? Family.muted : root.case-state == 1 ? Family.warning : Family.danger;
+                        font-weight: Family.section-weight;
+                        vertical-alignment: top;
+                    }
+                    if root.case-reasons != "": Text {
+                        text: root.case-reasons;
+                        wrap: word-wrap;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
                     }
                 }
                 if root.selected-kind == 2 && root.warning-vars != "": HorizontalLayout {
@@ -643,7 +824,7 @@ export component Main inherits Window {
                     // `id` is the tab number the rest of the app uses; only the order of the tabs is chosen here.
                     for t in [
                         // The tables always end in one blank row, which is not an entry.
-                        { label: @tr("Params"), id: 0, count: max(0, root.query-rows.length - 1), dot: false },
+                        { label: @tr("Params"), id: 0, count: root.path-rows.length + max(0, root.query-rows.length - 1), dot: false },
                         { label: @tr("Body"), id: 2, count: 0, dot: root.body-type != 0 },
                         { label: @tr("Auth"), id: 3, count: 0, dot: root.auth-type >= 2 },
                         { label: @tr("Headers"), id: 1, count: max(0, root.header-rows.length - 1), dot: false },
@@ -671,6 +852,37 @@ export component Main inherits Window {
                     request-content := VerticalLayout {
                         y: 0px;
                         height: panes.request-height;
+                        // The operation names the parameters; only this case's values are editable.
+                        if root.tab == 0 && root.selected-kind == 2 && root.path-rows.length > 0: VerticalLayout {
+                            vertical-stretch: 0;
+                            spacing: 4px;
+                            padding-bottom: 8px;
+                            Text { text: @tr("Path values"); color: Family.muted; }
+                            ScrollView {
+                                // A short window keeps room for the query table below; the rows scroll.
+                                height: min(root.height < 660px ? 1 : 3, root.path-rows.length) * 36px;
+                                VerticalLayout {
+                                    alignment: start;
+                                    spacing: 4px;
+                                    for row[i] in root.path-rows: HorizontalLayout {
+                                        height: 32px;
+                                        spacing: 6px;
+                                        Text {
+                                            width: 160px;
+                                            text: row.key;
+                                            overflow: elide;
+                                            vertical-alignment: center;
+                                        }
+                                        VarLineEdit {
+                                            var-names: root.var-names;
+                                            text: row.value;
+                                            placeholder-text: @tr("From the environment");
+                                            edited(value) => { root.path-edited(i, value); }
+                                        }
+                                    }
+                                }
+                            }
+                        }
                         if root.tab == 0 && root.selected-kind == 2: KeyValueTable {
                             var-names: root.var-names;
                             rows: root.query-rows;
@@ -1071,13 +1283,16 @@ export component Main inherits Window {
         include-values <=> root.transfer-include;
         export-rows: root.export-rows;
         selected: root.transfer-selected;
-        message: root.transfer-kind < 0 ? "" : Tr.transfer-message(root.transfer-kind, root.transfer-detail, root.transfer-count);
+        message: root.transfer-kind < 0 ? "" : Tr.transfer-message(root.transfer-kind, root.transfer-detail, root.transfer-count, root.transfer-ready, root.transfer-unsupported);
         ok: root.transfer-kind == 1 || root.transfer-kind == 2 || root.transfer-kind == 12 || root.transfer-kind == 13
-            || root.transfer-kind == 17 || root.transfer-kind == 18;
+            || root.transfer-kind == 17 || root.transfer-kind == 18 || root.transfer-kind == 20;
         picking: root.transfer-picking;
+        open-html-path: root.transfer-html-path;
         toggled(i, on) => { root.export-toggled(i, on); }
         browse => { root.transfer-browse(); }
         run => { root.transfer-run(); }
+        open-html => { root.transfer-open-html(); }
+        clear-open => { root.transfer-html-path = ""; }
         dismiss => { root.transfer-open = false; sidebar.focus-tree(); }
     }
     // After the environment editor, so a name or confirmation asked from it draws on top.
@@ -1085,7 +1300,7 @@ export component Main inherits Window {
         width: root.width;
         height: root.height;
         with-input: root.prompt-kind == 0 || root.prompt-kind == 2 || root.prompt-kind == 3 || root.prompt-kind == 5 || root.prompt-kind == 12
-            || root.prompt-kind == 6 || root.prompt-kind == 9 || root.prompt-kind == 10 || root.prompt-kind == 11;
+            || root.prompt-kind == 6 || root.prompt-kind == 9 || root.prompt-kind == 10 || root.prompt-kind == 11 || root.prompt-kind == 14;
         // Uploading a file needs a deliberate choice: a repeated or held Enter that started the Send must not approve it.
         enter-confirms: root.prompt-kind != 8;
         title: root.prompt-kind == 9 ? root.send-prompt-title : root.prompt-title(root.prompt-kind);
@@ -1112,6 +1327,8 @@ export component Main inherits Window {
             else if root.prompt-kind == 10 { root.new-folder(t); }
             else if root.prompt-kind == 11 { root.new-request(t); }
             else if root.prompt-kind == 12 { root.duplicate-request(t); }
+            else if root.prompt-kind == 13 { ContractState.apply(true); }
+            else if root.prompt-kind == 14 { root.rename-field(t); }
             else { root.env-delete(); }
         }
     }

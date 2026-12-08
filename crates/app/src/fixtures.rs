@@ -6,7 +6,48 @@ use fastapiclient_core::{
     workspace::{Sel, Workspace},
 };
 
+use slint::ComponentHandle;
+
 use crate::Main;
+
+/// Design and Source on the `openapi-project` contract. `mode` is empty 0, single 1, many 2.
+pub fn contract(ui: &Main, page: &str, mode: u8) {
+    let state = ui.global::<crate::ContractState>();
+    match page {
+        "design" => {
+            state.set_pointer(["/components", "/info", "/paths/~1pets~1{petId}/get"][mode as usize % 3].into());
+            state.invoke_open(1);
+        }
+        "source" => state.invoke_open(2),
+        "source-syntax" => {
+            state.invoke_open(2);
+            state.invoke_edited("{\n  \"openapi\": \"3.1.0\",\n  \"info\": {,\n}".into());
+        }
+        "source-errors" => {
+            state.invoke_open(2);
+            let broken = [
+                "{\"openapi\": \"3.1.0\"}",
+                "{\"openapi\": \"3.1.0\", \"info\": {}, \"paths\": {}}",
+            ];
+            let many = "openapi: 3.0.3\ninfo: {}\npaths:\n  /a:\n    get: {}\n  /b/{id}:\n    get: {}\n";
+            state.invoke_edited(broken.get(mode as usize).copied().unwrap_or(many).into());
+        }
+        // A draft without the operation that has a case: Apply asks what to do with the case.
+        "reconcile" => {
+            state.invoke_open(2);
+            state.invoke_edited(
+                "{\"openapi\": \"3.1.0\", \"info\": {\"title\": \"Pet Store\", \"version\": \"3\"}, \"paths\": {}}"
+                    .into(),
+            );
+            state.invoke_apply(false);
+        }
+        _ => {
+            state.invoke_open(2);
+            state.invoke_edited(state.get_text().replace("Pet Store", "Pet Shop").into());
+            state.invoke_open(0);
+        }
+    }
+}
 
 pub fn prompt(ui: &Main) {
     ui.set_send_prompt_title("Deployment label".into());
@@ -172,6 +213,124 @@ fn projects(mode: usize) -> Vec<Project> {
 
 pub fn workspace(mode: usize) -> Workspace {
     let mut ws = Workspace::new(projects(mode));
+    let page = std::env::var("FASTAPICLIENT_PAGE").unwrap_or_default();
+    let contract_page = [
+        "design",
+        "source",
+        "source-syntax",
+        "source-errors",
+        "reconcile",
+        "docs-draft",
+    ];
+    if ["openapi-project", "openapi-docs", "try"].contains(&page.as_str()) || contract_page.contains(&page.as_str()) {
+        if ws.projects.is_empty() {
+            ws.add_project("Pet Store");
+        }
+        let project = &mut ws.projects[0];
+        project.name = "Pet Store".into();
+        // Empty: one undocumented operation without cases. Many: tags, several operations, unbound requests.
+        if mode != 2 {
+            project.folders.clear();
+            project.requests.clear();
+        }
+        let mut document = serde_json::json!({
+            "openapi": "3.1.0",
+            "info": {"title": "Pet Store", "version": "2.4", "description": "Manage pets in the public catalog."},
+            "servers": [{"url": "https://api.example.test/v1"}],
+            "paths": {"/pets/{petId}": {"get": {}}}
+        });
+        if mode != 0 {
+            document["paths"]["/pets/{petId}"]["get"] = serde_json::json!({
+                "summary": "Get pet",
+                "description": "Fetch a pet by its catalog identifier.",
+                "parameters": [{"name": "petId", "in": "path", "required": true, "schema": {"type": "string"}, "example": "cat/one"}],
+                "responses": {"200": {"description": "The pet record."}, "404": {"description": "No matching pet."}}
+            });
+        }
+        if mode == 2 {
+            document["info"]["title"] = "Pet Store with a very long public API title that has to be cut off".into();
+            let get = &mut document["paths"]["/pets/{petId}"]["get"];
+            get["tags"] = serde_json::json!(["Pets"]);
+            get["description"] =
+                "Fetch a pet by its catalog identifier. A long description has to wrap inside the page. "
+                    .repeat(4)
+                    .into();
+            get["responses"]["200"]["content"] =
+                serde_json::json!({"application/json": {"schema": {"$ref": "https://schemas.example.test/pet.json"}}});
+            document["paths"]["/stores/{storeId}/inventory/items/{itemId}/availability"] = serde_json::json!({"delete": {"tags": ["Stores"]}, "post": {"tags": ["Stores"], "requestBody": {"content": {}}}});
+            document["paths"]["/health"] = serde_json::json!({"get": {}});
+        }
+        project.openapi = Some(document.clone());
+        project.openapi_source = serde_json::to_string_pretty(&document).unwrap();
+        project.openapi_format = "json".into();
+        project.environments = vec![Environment {
+            name: "OpenAPI".into(),
+            values: serde_json::json!({"petId": "cat/one"}),
+            ..Environment::default()
+        }];
+        project.active_env = "OpenAPI".into();
+        if mode != 0 {
+            project.requests.insert(
+                0,
+                Request {
+                    name: "Get pet".into(),
+                    method: "GET".into(),
+                    url: "https://api.example.test/v1/pets/{{petId}}".into(),
+                    openapi_operation: Some("/paths/~1pets~1{petId}/get".into()),
+                    openapi_path_parameters: vec!["petId".into()],
+                    ..Request::default()
+                },
+            );
+        }
+        // The Try states. Empty: values missing. Single: ready. Many: several reasons and path parameters.
+        if page == "try" {
+            if mode == 0 {
+                project.environments[0].values = serde_json::json!({});
+                project.requests = vec![Request {
+                    name: "Get pet".into(),
+                    url: "https://api.example.test/v1/pets/{{petId}}".into(),
+                    openapi_operation: Some("/paths/~1pets~1{petId}/get".into()),
+                    openapi_path_parameters: vec!["petId".into()],
+                    ..Request::default()
+                }];
+                let document = project.openapi.as_mut().unwrap();
+                document["paths"]["/pets/{petId}"]["get"]["parameters"] =
+                    serde_json::json!([{"name": "petId", "in": "path", "required": true}]);
+            } else if mode == 2 {
+                let names = [
+                    "petId",
+                    "ownerId",
+                    "aVeryLongPathParameterNameThatMustBeElided",
+                    "visitId",
+                ];
+                let get = &mut project.openapi.as_mut().unwrap()["paths"]["/pets/{petId}"]["get"];
+                get["requestBody"] = serde_json::json!({"content": {}});
+                get["security"] = serde_json::json!([{"key": []}]);
+                get["parameters"] = names
+                    .iter()
+                    .map(|name| serde_json::json!({"name": name, "in": "path", "required": true}))
+                    .collect();
+                project.requests[0].openapi_path_parameters = names.map(String::from).to_vec();
+                project.requests[0].openapi_path_values = vec![KeyValue::new("ownerId", "{{owner}}")];
+            } else {
+                project.requests[0].openapi_path_values = vec![KeyValue::new("petId", "cat/two")];
+            }
+            ws.select(Sel {
+                project: 0,
+                folder: None,
+                request: Some(0),
+            });
+        } else if page == "openapi-docs" || page == "docs-draft" || mode == 0 {
+            ws.select_operation(0, 0);
+        } else {
+            ws.select(Sel {
+                project: 0,
+                folder: None,
+                request: Some(0),
+            });
+        }
+        return ws;
+    }
     if std::env::var("FASTAPICLIENT_PAGE").as_deref() == Ok("folder-menu") {
         if ws.projects.is_empty() {
             ws.add_project("Sample API");
@@ -212,10 +371,18 @@ pub fn workspace(mode: usize) -> Workspace {
 }
 
 /// The export or import dialog after an attempt: a success, a long path, or a failure, depending on the fixture mode.
-/// `dialog`: 0 export, 1 import, 2 import with the Insomnia format.
+/// `dialog`: 0 export, 1 import, 2 import with Insomnia, 3 import with OpenAPI, 4 HTML export.
 pub fn transfer(ui: &Main, mode: usize, dialog: i32) {
     let (kind, detail) = match (mode, dialog) {
+        (1, 4) => (1, "/home/ana/Sample_API.html"),
+        (2, 4) => (13, "/home/ana/documents/work/projects/pets/documentation/2026"),
+        (3, 4) => (14, "Payments_with_a_very_long_project_name.html"),
         (1, 0) => (1, "/home/ana/Sample_API.fastapiclient.json"),
+        (1, 5) => (1, "/home/ana/Sample_API.openapi.yaml"),
+        (2, 5) => (13, "/home/ana/documents/work/projects/pets/contracts/2026"),
+        (1, 3) => (20, "Pet Store"),
+        (3, 3) => (19, "2.0.0"),
+        (2, 3) => (20, "Pet Store"),
         (1, _) => (2, "Sample API"),
         (2, 0) => (
             13,
@@ -229,8 +396,19 @@ pub fn transfer(ui: &Main, mode: usize, dialog: i32) {
         _ => (-1, ""),
     };
     ui.set_transfer_count(3);
+    ui.set_transfer_ready(5);
+    ui.set_transfer_unsupported(1);
     ui.set_transfer_kind(kind);
     ui.set_transfer_detail(detail.into());
+    if dialog == 4 {
+        match mode {
+            1 => ui.set_transfer_html_path(detail.into()),
+            2 => ui.set_transfer_html_path(
+                "/home/ana/documents/work/projects/pets/documentation/2026/Pet_Store.html".into(),
+            ),
+            _ => {}
+        }
+    }
 }
 
 /// The environment editor with a half-typed value, to see the validation message.

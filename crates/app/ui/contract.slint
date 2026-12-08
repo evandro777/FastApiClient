@@ -1,0 +1,239 @@
+// Design and Source: two views of one contract draft.
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { CodeEdit, CodeEditing } from "code-edit.slint";
+import { Family } from "family.slint";
+
+// One member of the open node. `kind`: 0 text, 1 number, 2 boolean, 3 object, 4 list, 5 null.
+export struct FieldRow { key: string, label: string, kind: int, value: string, count: int, long: bool, renamable: bool }
+
+export global ContractState {
+    in-out property <int> view: 0; // 0 the selection's own page, 1 Design, 2 Source
+    in property <bool> draft;
+    in-out property <string> text;
+    // 0 valid, 1 does not parse, 2 has errors, 3 being checked
+    in property <int> status: 0;
+    in property <int> errors;
+    in property <int> warnings;
+    in property <string> diagnostics;
+    // The open node of the Design view, as a JSON pointer.
+    in property <string> pointer;
+    in property <bool> missing;
+    in property <bool> creatable;
+    in property <bool> scalar;
+    in property <bool> list-node;
+    in property <string> scalar-value;
+    in property <[FieldRow]> rows;
+    // 0 none, 1 the name is empty or taken, 2 the value is not a number
+    in-out property <int> edit-error: 0;
+    in property <string> operation-pointer; // of the selected operation in the draft; "" for none
+    callback open(int);
+    callback edited(string);
+    callback apply(bool);
+    callback discard();
+    callback go(string);
+    callback up();
+    callback create();
+    callback set(string, string);
+    callback set-scalar(string);
+    callback add(string, int);
+    callback remove(string);
+    callback ask-rename(string);
+}
+
+component Section inherits Button {
+    in property <string> target;
+    checked: ContractState.pointer == root.target;
+    clicked => { ContractState.go(root.target); }
+}
+
+// Apply, Discard and what is wrong with the draft; shared by both views.
+component DraftBar inherits VerticalLayout {
+    spacing: 4px;
+    vertical-stretch: 0;
+    HorizontalLayout {
+        height: 32px;
+        spacing: 8px;
+        Text {
+            text: ContractState.status == 3 ? @tr("Checking…")
+                : ContractState.status == 1 ? @tr("The draft does not parse.")
+                : ContractState.errors == 1 ? @tr("1 error")
+                : ContractState.errors > 1 ? @tr("{} errors", ContractState.errors)
+                : ContractState.warnings == 1 ? @tr("1 warning")
+                : ContractState.warnings > 1 ? @tr("{} warnings", ContractState.warnings)
+                : ContractState.draft ? @tr("The draft is valid and not applied yet.") : @tr("No unapplied changes.");
+            color: ContractState.status == 1 || ContractState.errors > 0 ? Family.danger
+                : ContractState.warnings > 0 ? Family.warning : Family.muted;
+            wrap: word-wrap;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+        Button { text: @tr("Discard draft"); enabled: ContractState.draft; clicked => { ContractState.discard(); } }
+        Button {
+            text: @tr("Apply");
+            primary: true;
+            enabled: ContractState.draft && ContractState.status == 0;
+            clicked => { ContractState.apply(false); }
+        }
+    }
+    if ContractState.diagnostics != "": log := ScrollView {
+        // A wrapped TextInput reports one line of height, so estimate two lines per message.
+        height: min(88px, max(1, ContractState.errors + ContractState.warnings) * 32px);
+        TextInput {
+            width: log.visible-width;
+            text: ContractState.diagnostics;
+            read-only: true;
+            single-line: false;
+            wrap: word-wrap;
+            color: Palette.foreground;
+            selection-background-color: Palette.selection-background;
+            selection-foreground-color: Palette.selection-foreground;
+        }
+    }
+}
+
+component FieldLine inherits Rectangle {
+    in property <FieldRow> field;
+    height: 36px;
+    HorizontalLayout {
+        spacing: 6px;
+        padding-right: 8px;
+        Text {
+            // Keys are escaped for pointers; `label` is what the user reads.
+            text: root.field.label;
+            width: 180px;
+            overflow: elide;
+            vertical-alignment: center;
+        }
+        if (root.field.kind <= 1 && !root.field.long) || root.field.kind == 5: LineEdit {
+            horizontal-stretch: 1;
+            text: root.field.value;
+            edited(value) => { ContractState.set(root.field.key, value); }
+        }
+        if root.field.kind == 2: CheckBox {
+            horizontal-stretch: 1;
+            checked: root.field.value == "true";
+            toggled => { ContractState.set(root.field.key, self.checked ? "true" : "false"); }
+        }
+        if root.field.kind == 3 || root.field.kind == 4 || root.field.long: Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            overflow: elide;
+            color: Family.muted;
+            vertical-alignment: center;
+            text: root.field.long ? root.field.value
+                : root.field.count == 1 ? @tr("1 item") : @tr("{} items", root.field.count);
+        }
+        if root.field.kind == 3 || root.field.kind == 4 || root.field.long: Button {
+            text: @tr("Open");
+            clicked => { ContractState.go(ContractState.pointer + "/" + root.field.key); }
+        }
+        if root.field.renamable: Button { text: @tr("Rename"); clicked => { ContractState.ask-rename(root.field.key); } }
+        Button { text: @tr("Remove"); clicked => { ContractState.remove(root.field.key); } }
+    }
+}
+
+component Design inherits VerticalLayout {
+    spacing: 8px;
+    property <string> new-name;
+    HorizontalLayout {
+        spacing: 4px;
+        alignment: start;
+        Section { text: @tr("API info"); target: "/info"; }
+        Section { text: @tr("Servers"); target: "/servers"; }
+        if ContractState.operation-pointer != "": Section { text: @tr("Operation"); target: ContractState.operation-pointer; }
+        Section { text: @tr("Paths"); target: "/paths"; }
+        Section { text: @tr("Components"); target: "/components"; }
+        Section { text: @tr("Security"); target: "/security"; }
+        Section { text: @tr("Document"); target: ""; }
+    }
+    HorizontalLayout {
+        spacing: 8px;
+        Button { text: @tr("Up"); enabled: ContractState.pointer != ""; clicked => { ContractState.up(); } }
+        Text {
+            text: ContractState.pointer == "" ? "/" : ContractState.pointer;
+            font-family: CodeEditing.monospace-family;
+            overflow: elide;
+            min-width: 0px;
+            horizontal-stretch: 1;
+            vertical-alignment: center;
+        }
+    }
+    if ContractState.edit-error != 0: Text {
+        text: ContractState.edit-error == 1 ? @tr("That name is empty or already used.") : @tr("Not a number: the value was not changed.");
+        color: Family.danger;
+        wrap: word-wrap;
+    }
+    if ContractState.status == 1: Text {
+        text: @tr("Fix the draft in Source before editing it here.");
+        wrap: word-wrap;
+        vertical-stretch: 1;
+    }
+    if ContractState.status != 1 && ContractState.missing: VerticalLayout {
+        vertical-stretch: 1;
+        alignment: start;
+        spacing: 8px;
+        Text { text: @tr("The contract does not have this section."); }
+        if ContractState.creatable: HorizontalLayout {
+            alignment: start;
+            Button { text: @tr("Add section"); clicked => { ContractState.create(); } }
+        }
+    }
+    if ContractState.status != 1 && !ContractState.missing && ContractState.scalar: scalar := ScrollView {
+        vertical-stretch: 1;
+        TextInput {
+            width: scalar.visible-width;
+            height: max(scalar.visible-height, self.preferred-height);
+            text: ContractState.scalar-value;
+            single-line: false;
+            wrap: word-wrap;
+            color: Palette.foreground;
+            selection-background-color: Palette.selection-background;
+            selection-foreground-color: Palette.selection-foreground;
+            edited => { ContractState.set-scalar(self.text); }
+        }
+    }
+    if ContractState.status != 1 && !ContractState.missing && !ContractState.scalar: VerticalLayout {
+        vertical-stretch: 1;
+        spacing: 8px;
+        if ContractState.rows.length == 0: Text { text: @tr("Nothing here yet."); color: Family.muted; }
+        ListView {
+            vertical-stretch: 1;
+            for row in ContractState.rows: FieldLine { field: row; }
+        }
+        HorizontalLayout {
+            spacing: 6px;
+            if !ContractState.list-node: LineEdit {
+                horizontal-stretch: 1;
+                text <=> root.new-name;
+                placeholder-text: @tr("New field name");
+            }
+            if ContractState.list-node: Rectangle { horizontal-stretch: 1; }
+            kind := ComboBox {
+                width: 120px;
+                model: [@tr("Text"), @tr("Number"), @tr("Boolean"), @tr("Object"), @tr("List")];
+                current-index: 0;
+            }
+            Button {
+                text: @tr("Add");
+                enabled: ContractState.list-node || root.new-name != "";
+                clicked => { ContractState.add(root.new-name, kind.current-index); root.new-name = ""; }
+            }
+        }
+    }
+}
+
+export component ContractView inherits VerticalLayout {
+    spacing: 8px;
+    DraftBar { }
+    if ContractState.view == 1: Design { vertical-stretch: 1; }
+    if ContractState.view == 2: CodeEdit {
+        vertical-stretch: 1;
+        text <=> ContractState.text;
+        // Gutter and tracked undo for JSON and YAML alike; JSON's comment toggle would break the contract.
+        body-kind: 1;
+        // No coloring; its own undo history.
+        syntax-kind: 0;
+        highlight-slot: 3;
+        edited(value) => { ContractState.edited(value); }
+    }
+}

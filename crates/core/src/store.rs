@@ -180,6 +180,23 @@ mod tests {
     }
 
     #[test]
+    fn unparsable_contract_draft_survives_a_restart() {
+        let dir = temp_dir();
+        let mut p = Project::new("Draft");
+        p.openapi = Some(serde_json::json!({"openapi": "3.1.0"}));
+        p.openapi_draft = Some("{ not yet".into());
+        p.openapi_moves = vec![("/paths/~1a".into(), "/paths/~1b".into())];
+        save_in(&dir, &p).unwrap();
+        let (loaded, unreadable, moved) = load_all_in(&dir);
+        assert_eq!((unreadable.len(), moved.len()), (0, 0));
+        assert_eq!(
+            (&loaded[0].openapi_draft, &loaded[0].openapi_moves),
+            (&p.openapi_draft, &p.openapi_moves)
+        );
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn bad_file_is_kept_aside_and_does_not_block_others() {
         let dir = temp_dir();
         save_in(&dir, &Project::new("ok")).unwrap();

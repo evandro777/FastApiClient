@@ -100,6 +100,18 @@ pub struct Request {
     pub headers: Vec<KeyValue>,
     pub auth: Auth,
     pub body: Body,
+    /// JSON pointer into `Project::openapi` for imported operations. Local request names remain independent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openapi_operation: Option<String>,
+    /// Scalar OpenAPI path parameters whose resolved values must be percent encoded as one path segment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openapi_path_parameters: Vec<String>,
+    /// This case's own values for those parameters; a parameter without one is read from the environment.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openapi_path_values: Vec<KeyValue>,
+    /// This operation uses a relative or absent server, supplied by `_openapi_server` in its active environment.
+    #[serde(default)]
+    pub openapi_server_required: bool,
 }
 
 impl Default for Request {
@@ -112,6 +124,10 @@ impl Default for Request {
             headers: vec![],
             auth: Auth::Inherit,
             body: Body::None,
+            openapi_operation: None,
+            openapi_path_parameters: vec![],
+            openapi_path_values: vec![],
+            openapi_server_required: false,
         }
     }
 }
@@ -242,9 +258,40 @@ pub struct Project {
     pub environments: Vec<Environment>,
     /// Name of the active environment; "" means none.
     pub active_env: String,
+    /// Retained OpenAPI document. Requests reference operations by JSON pointer, never by display name or operationId.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openapi: Option<Value>,
+    /// Original JSON/YAML text so comments, numeric precision, quoting, and unknown extensions survive import.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub openapi_source: String,
+    /// `json` or `yaml` for the retained OpenAPI source.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub openapi_format: String,
+    /// Contract text being edited and not applied yet, valid or not. `openapi` stays the last valid contract.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub openapi_draft: Option<String>,
+    /// Path renames and removals made in the draft, in order, so Apply can move the cases with their operations.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub openapi_moves: Vec<(String, String)>,
 }
 
 impl Project {
+    /// Cache identity contains only executable project data. OpenAPI documentation and its source do not affect Sends.
+    pub fn execution_snapshot(&self) -> Vec<u8> {
+        let mut project = self.clone();
+        project.openapi = None;
+        project.openapi_source.clear();
+        project.openapi_format.clear();
+        project.openapi_draft = None;
+        project.openapi_moves.clear();
+        let nested = project.folders.iter_mut().flat_map(|folder| folder.requests.iter_mut());
+        for request in project.requests.iter_mut().chain(nested) {
+            request.openapi_operation = None;
+            request.openapi_path_parameters.clear();
+        }
+        serde_json::to_vec(&project).expect("a project always serializes")
+    }
+
     pub fn new(name: &str) -> Self {
         Self {
             id: new_id(),
@@ -378,6 +425,22 @@ mod tests {
         assert_eq!(p.folders[0].parent, None, "a folder without `parent` stays top level");
         let kv: KeyValue = serde_json::from_str(r#"{"key":"k"}"#).unwrap();
         assert!(kv.enabled, "a key/value without `enabled` must stay active");
+    }
+
+    #[test]
+    fn documentation_changes_do_not_change_the_execution_snapshot() {
+        let mut project = Project::new("API");
+        project.openapi = Some(serde_json::json!({"openapi":"3.1.0", "info":{"description":"before"}}));
+        project.requests.push(Request {
+            url: "https://example.test/items".into(),
+            openapi_operation: Some("/paths/~1items/get".into()),
+            ..Request::default()
+        });
+        let before = project.execution_snapshot();
+        project.openapi.as_mut().unwrap()["info"]["description"] = "after".into();
+        assert_eq!(project.execution_snapshot(), before);
+        project.requests[0].url.push_str("/changed");
+        assert_ne!(project.execution_snapshot(), before);
     }
 
     #[test]

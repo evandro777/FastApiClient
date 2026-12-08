@@ -1,6 +1,11 @@
 //! The open projects and the current selection: tree rows, create, rename, delete. No I/O and no UI, so it is all
 //! unit-tested; the app saves the project an operation reports.
-use crate::model::{Environment, Folder, Project, Request};
+use std::collections::HashMap;
+
+use crate::{
+    model::{Environment, Folder, Project, Request},
+    openapi,
+};
 
 /// What is selected: a project, a folder of it, or a request (in a folder, or directly under the project).
 #[derive(Clone, Copy, PartialEq, Eq, Debug)]
@@ -15,6 +20,10 @@ pub enum Kind {
     Project,
     Folder,
     Request,
+    /// A contract operation, a tag heading and the heading of the unbound requests; only tree rows have these.
+    Operation,
+    Tag,
+    Unbound,
 }
 
 impl Sel {
@@ -48,11 +57,41 @@ pub struct TreeItem {
     /// Only for requests.
     pub method: String,
     pub selected: bool,
+    /// Index in `openapi::operations`, for operation rows.
+    pub operation: Option<usize>,
+    /// Extra text the filter matches (an operation's method and summary).
+    search: String,
+}
+
+/// A bound request and where it lives: folder index, request index.
+type Case<'a> = (Option<usize>, usize, &'a Request);
+
+/// The pointer of the operation a request is a case of, if the contract still has it.
+fn bound<'a>(p: &Project, r: &'a Request) -> Option<&'a str> {
+    let pointer = r.openapi_operation.as_deref()?;
+    p.openapi.as_ref()?.pointer(pointer)?;
+    // Anything but an operation would be listed nowhere, so it stays unbound.
+    let (path, method) = pointer.strip_prefix("/paths/")?.split_once('/')?;
+    (!path.is_empty() && openapi::METHODS.contains(&method)).then_some(pointer)
+}
+
+/// A folder whose requests are all listed under their operations and that sets nothing of its own.
+fn only_cases(p: &Project, folder: usize) -> bool {
+    let below: Vec<&Folder> = (0..p.folders.len())
+        .filter(|&i| p.folder_chain(i).contains(&folder))
+        .map(|i| &p.folders[i])
+        .collect();
+    let own = Folder::default();
+    below.iter().any(|f| !f.requests.is_empty())
+        && below
+            .iter()
+            .all(|f| f.headers == own.headers && f.auth == own.auth && f.requests.iter().all(|r| bound(p, r).is_some()))
 }
 
 /// Emits the folders whose parent is `parent` (`None`: the top level), each followed by its subfolders and then its
 /// requests. A dangling `parent` index shows the folder at the top level instead of hiding it. Each folder has one
 /// parent, so a walk from the top cannot loop; a folder caught in a hand-made cycle is simply not reached.
+/// Cases of a contract operation are listed under it, not here.
 fn walk(
     p: &Project,
     parent: Option<usize>,
@@ -61,10 +100,12 @@ fn walk(
 ) {
     let at_top = |f: &Folder| f.parent.is_none_or(|i| i >= p.folders.len());
     for (fi, f) in p.folders.iter().enumerate() {
-        if (parent.is_none() && at_top(f)) || (parent.is_some() && f.parent == parent && parent != Some(fi)) {
+        if ((parent.is_none() && at_top(f)) || (parent.is_some() && f.parent == parent && parent != Some(fi)))
+            && !only_cases(p, fi)
+        {
             row(Some(fi), None, Kind::Folder, depth, &f.name, "");
             walk(p, Some(fi), depth.saturating_add(1), row);
-            for (ri, r) in f.requests.iter().enumerate() {
+            for (ri, r) in f.requests.iter().enumerate().filter(|(_, r)| bound(p, r).is_none()) {
                 row(
                     Some(fi),
                     Some(ri),
@@ -82,9 +123,45 @@ fn walk(
 pub struct Workspace {
     pub projects: Vec<Project>,
     pub sel: Option<Sel>,
+    /// The open contract operation (its pointer). `sel` is then the project itself, so nothing may edit or delete
+    /// through it: `current` and `delete` refuse.
+    operation: Option<String>,
 }
 
 impl Workspace {
+    pub fn operation(&self) -> Option<&str> {
+        self.operation
+            .as_deref()
+            .filter(|_| self.sel.is_some_and(|s| s.kind() == Kind::Project))
+    }
+
+    pub fn select_operation(&mut self, project: usize, index: usize) -> bool {
+        let pointer = self
+            .projects
+            .get(project)
+            .and_then(|p| p.openapi.as_ref())
+            .and_then(|document| openapi::operations(document).into_iter().nth(index))
+            .map(|o| o.pointer);
+        let ok = pointer.is_some() && self.select_project(project);
+        if ok {
+            self.operation = pointer;
+        }
+        ok
+    }
+
+    /// Adds a case of the open operation and selects it. Returns the project to save.
+    pub fn add_case(&mut self) -> Option<usize> {
+        let pointer = self.operation()?.to_owned();
+        let project = self.sel?.project;
+        let request = openapi::add_case(self.projects.get_mut(project)?, &pointer)?;
+        self.select(Sel {
+            project,
+            folder: None,
+            request: Some(request),
+        });
+        Some(project)
+    }
+
     /// Starts with the first project selected, if there is one.
     pub fn new(projects: Vec<Project>) -> Self {
         let sel = (!projects.is_empty()).then_some(Sel {
@@ -92,7 +169,11 @@ impl Workspace {
             folder: None,
             request: None,
         });
-        Self { projects, sel }
+        Self {
+            projects,
+            sel,
+            operation: None,
+        }
     }
 
     fn valid(&self, s: Sel) -> bool {
@@ -114,11 +195,15 @@ impl Workspace {
         let ok = self.valid(s);
         if ok {
             self.sel = Some(s);
+            self.operation = None;
         }
         ok
     }
 
     pub fn current(&mut self) -> Option<Node<'_>> {
+        if self.operation().is_some() {
+            return None;
+        }
         let s = self.sel?;
         let p = self.projects.get_mut(s.project)?;
         Some(match (s.folder, s.request) {
@@ -183,25 +268,14 @@ impl Workspace {
 
     /// Adds and selects a project; returns its index.
     pub fn add_project(&mut self, name: &str) -> usize {
-        self.projects.push(Project::new(name));
-        let project = self.projects.len() - 1;
-        self.sel = Some(Sel {
-            project,
-            folder: None,
-            request: None,
-        });
-        project
+        self.import_project(Project::new(name))
     }
 
     /// Adds an imported project and selects it; returns its index.
     pub fn import_project(&mut self, project: Project) -> usize {
         self.projects.push(project);
         let project = self.projects.len() - 1;
-        self.sel = Some(Sel {
-            project,
-            folder: None,
-            request: None,
-        });
+        self.select_project(project);
         project
     }
 
@@ -263,8 +337,13 @@ impl Workspace {
 
     /// Deletes the selection (a folder takes its requests with it) and selects the parent.
     pub fn delete(&mut self) -> Option<Deleted> {
+        if self.operation().is_some() {
+            return None;
+        }
+        self.operation = None;
         let s = self.sel.filter(|s| self.valid(*s))?;
         match s.kind() {
+            Kind::Operation | Kind::Tag | Kind::Unbound => None,
             Kind::Project => {
                 let removed = self.projects.remove(s.project);
                 self.sel = (!self.projects.is_empty()).then(|| Sel {
@@ -445,31 +524,73 @@ impl Workspace {
     }
 
     /// Flat rows for the sidebar, for the active project only: its folders (subfolders first, then the folder's
-    /// requests), then its own requests. The project has no row: it is picked in the select box, and its shared
-    /// headers and auth are opened with "Global config" (`select_project`).
+    /// requests), then its own requests. The project has no row: it is picked in the select box, and its details are
+    /// opened with `select_project`.
     pub fn tree(&self) -> Vec<TreeItem> {
         let mut out = vec![];
         let active = self.sel.map(|s| s.project);
         for (pi, p) in self.projects.iter().enumerate().filter(|(pi, _)| Some(*pi) == active) {
-            let mut row = |folder, request, kind, depth, text: &str, method: &str| {
+            let item = |folder, request, kind, depth, text: &str, method: &str| {
                 let sel = Sel {
                     project: pi,
                     folder,
                     request,
                 };
-                out.push(TreeItem {
+                TreeItem {
                     sel,
                     kind,
                     depth,
                     text: text.into(),
                     method: method.into(),
-                    selected: self.sel == Some(sel),
-                });
+                    // Headings and operations carry the project's own `sel`, which must not highlight them.
+                    selected: (kind == Kind::Folder || kind == Kind::Request) && self.sel == Some(sel),
+                    operation: None,
+                    search: String::new(),
+                }
             };
-            walk(p, None, 0, &mut row);
-            for (ri, r) in p.requests.iter().enumerate() {
-                row(None, Some(ri), Kind::Request, 0, &r.name, &r.method);
+            let operations = p.openapi.as_ref().map_or(vec![], openapi::operations);
+            // One pass over the requests: a large contract has many operations.
+            let mut cases: HashMap<&str, Vec<Case>> = HashMap::new();
+            let own = p.requests.iter().enumerate().map(|(ri, r)| (None, ri, r));
+            let nested = p.folders.iter().enumerate();
+            let nested = nested.flat_map(|(fi, f)| f.requests.iter().enumerate().map(move |(ri, r)| (Some(fi), ri, r)));
+            for case in own.chain(nested) {
+                if let Some(pointer) = bound(p, case.2) {
+                    cases.entry(pointer).or_default().push(case);
+                }
             }
+            let mut tag = None;
+            for (index, o) in operations.iter().enumerate() {
+                // Without any tag there is nothing to group, so no heading either.
+                if tag != Some(o.tag) && !(o.tag.is_empty() && tag.is_none()) {
+                    out.push(item(None, None, Kind::Tag, 0, o.tag, ""));
+                }
+                tag = Some(o.tag);
+                let method = o.method.to_ascii_uppercase();
+                let summary = o.value.get("summary").and_then(|v| v.as_str()).unwrap_or("");
+                out.push(TreeItem {
+                    operation: Some(index),
+                    selected: self.operation() == Some(&o.pointer) && self.sel.is_some_and(|s| s.project == pi),
+                    search: format!("{method} {summary}"),
+                    ..item(None, None, Kind::Operation, 1, o.path, &method)
+                });
+                for &(folder, request, r) in cases.get(o.pointer.as_str()).into_iter().flatten() {
+                    out.push(item(folder, Some(request), Kind::Request, 2, &r.name, ""));
+                }
+            }
+            let depth = u8::from(!operations.is_empty());
+            let mut unbound = vec![];
+            let mut row = |folder, request, kind, depth, text: &str, method: &str| {
+                unbound.push(item(folder, request, kind, depth, text, method));
+            };
+            walk(p, None, depth, &mut row);
+            for (ri, r) in p.requests.iter().enumerate().filter(|(_, r)| bound(p, r).is_none()) {
+                row(None, Some(ri), Kind::Request, depth, &r.name, &r.method);
+            }
+            if !operations.is_empty() && !unbound.is_empty() {
+                out.push(item(None, None, Kind::Unbound, 0, "", ""));
+            }
+            out.append(&mut unbound);
         }
         out
     }
@@ -487,13 +608,15 @@ impl Workspace {
             while parents.last().is_some_and(|&p| rows[p].depth >= row.depth) {
                 parents.pop();
             }
-            if row.kind == Kind::Folder {
-                parents.push(i);
-            } else if row.text.to_lowercase().contains(&filter) {
+            let named = matches!(row.kind, Kind::Request | Kind::Operation);
+            if named && (row.text.to_lowercase().contains(&filter) || row.search.to_lowercase().contains(&filter)) {
                 keep[i] = true;
                 for &p in &parents {
                     keep[p] = true;
                 }
+            }
+            if row.kind != Kind::Request {
+                parents.push(i);
             }
         }
         rows.into_iter()
@@ -524,6 +647,62 @@ mod tests {
         });
         ws.add_request("root");
         ws
+    }
+
+    #[test]
+    fn contract_projects_list_operations_then_unbound_requests_and_never_delete_through_an_operation() {
+        let source = r#"{"openapi":"3.1.0","info":{"title":"D","version":"1"},"servers":[{"url":"https://e.test"}],"paths":{"/a":{"get":{"tags":["T"],"summary":"Alpha"}},"/b":{"get":{}}}}"#;
+        let (mut project, ..) = openapi::import(source).unwrap();
+        // An older import: the case of /a sits in a folder named after its tag, which must not be listed twice.
+        let case = project.requests.remove(0);
+        project.folders.push(Folder {
+            name: "T".into(),
+            requests: vec![case],
+            ..Folder::default()
+        });
+        project.requests.clear();
+        project.requests.push(Request {
+            name: "mine".into(),
+            ..Request::default()
+        });
+        let mut ws = Workspace::new(vec![project]);
+        let rows = |ws: &Workspace| ws.tree().into_iter().map(|t| (t.depth, t.text)).collect::<Vec<_>>();
+        let expected = [
+            (0, "T"),
+            (1, "/a"),
+            (2, "Alpha"),
+            (0, ""),
+            (1, "/b"),
+            (0, ""),
+            (1, "mine"),
+        ];
+        assert_eq!(rows(&ws), expected.map(|(d, t)| (d, t.to_string())));
+        assert_eq!(ws.filtered_tree("alpha").len(), 3);
+
+        assert!(ws.select_operation(0, 1), "the untagged /b has no case");
+        assert_eq!(ws.tree().iter().filter(|t| t.selected).count(), 1);
+        assert!(ws.current().is_none() && ws.delete().is_none());
+        assert_eq!(ws.projects.len(), 1);
+        assert_eq!(ws.add_case(), Some(0));
+        assert_eq!(ws.sel.unwrap().kind(), Kind::Request);
+        assert_eq!(ws.operation(), None);
+        assert!(ws.delete().is_some());
+        assert_eq!(ws.operation(), None);
+
+        // A new or imported project must not inherit the open operation, even from the same contract.
+        let copy = ws.projects[0].clone();
+        assert!(ws.select_operation(0, 0));
+        ws.import_project(copy);
+        assert_eq!(ws.operation(), None);
+        assert!(ws.select_operation(0, 0));
+        ws.add_project("new");
+        assert_eq!(ws.operation(), None);
+
+        // A binding to something that is not an operation stays visible as unbound.
+        ws.select_project(0);
+        ws.projects[0].requests[0].openapi_operation = Some("/info".into());
+        let name = ws.projects[0].requests[0].name.clone();
+        assert!(ws.tree().iter().any(|t| t.text == name));
     }
 
     #[test]

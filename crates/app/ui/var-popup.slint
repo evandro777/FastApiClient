@@ -113,6 +113,7 @@ export component VarLineEdit inherits Rectangle {
     in-out property <string> text <=> le.text;
     in property <string> placeholder-text <=> le.placeholder-text;
     in property <InputType> input-type <=> le.input-type;
+    in property <bool> enabled: true;
     in property <[string]> var-names;
     callback edited(string);
     callback accepted(string);
@@ -147,6 +148,7 @@ export component VarLineEdit inherits Rectangle {
     le := LineEdit {
         width: parent.width;
         height: parent.height;
+        enabled: root.enabled;
         edited(t) => { root.edited(t); }
         accepted(t) => { root.accepted(t); }
         key-pressed(e) => {
