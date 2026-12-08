@@ -1,0 +1,106 @@
+// The review shown before a request moves into the contract or an operation leaves it.
+import { Button, ComboBox, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
+import { Family } from "family.slint";
+
+export global StepState {
+    // 0 closed, 1 attach to an operation, 2 add to the contract, 3 delete an operation
+    in-out property <int> kind: 0;
+    in property <[string]> options;
+    in-out property <int> index;
+    in-out property <string> route;
+    // What will happen, or why it cannot.
+    in property <string> review;
+    in property <bool> can-confirm;
+    callback open(int);
+    callback changed();
+    callback confirm();
+}
+
+export component StepDialog inherits Rectangle {
+    background: Family.scrim;
+    init => { if StepState.kind != 2 { keys.focus(); } }
+
+    // The backdrop stays inside the scope, and Escape bubbles up so an open list takes the first one.
+    keys := FocusScope {
+        TouchArea { clicked => { StepState.kind = 0; } }
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                StepState.kind = 0;
+                return accept;
+            }
+            return reject;
+        }
+        Rectangle {
+            width: min(520px, parent.width - 32px);
+            height: box.preferred-height;
+            x: (parent.width - self.width) / 2;
+            y: (parent.height - self.height) / 2;
+            background: Palette.background;
+            border-radius: 8px;
+            border-width: 1px;
+            border-color: Family.hairline;
+            TouchArea { }
+            box := VerticalBox {
+                alignment: start;
+                Text {
+                    text: StepState.kind == 1 ? @tr("Attach to an operation")
+                        : StepState.kind == 2 ? @tr("Add to the contract") : @tr("Delete operation");
+                    font-size: Family.page-title;
+                    font-weight: Family.page-weight;
+                    wrap: word-wrap;
+                }
+                if StepState.kind == 1 && StepState.options.length > 0: ComboBox {
+                    model: StepState.options;
+                    current-index <=> StepState.index;
+                    selected => { StepState.changed(); }
+                }
+                if StepState.kind == 3: ComboBox {
+                    model: [@tr("Keep its cases as unbound requests"), @tr("Delete its cases too")];
+                    current-index <=> StepState.index;
+                    selected => { StepState.changed(); }
+                }
+                if StepState.kind == 2: Text { text: @tr("Route in the contract. Write a segment that varies as {{name}}."); wrap: word-wrap; }
+                if StepState.kind == 2: LineEdit {
+                    text <=> StepState.route;
+                    edited => { StepState.changed(); }
+                    accepted => { if StepState.can-confirm { StepState.confirm(); } }
+                    init => { self.focus(); }
+                }
+                scroll := ScrollView {
+                    height: 220px;
+                    content-height: max(self.visible-height, measure.preferred-height);
+                    // A wrapped TextInput reports one line of height; a layout of the same text reports them all.
+                    measure := VerticalLayout {
+                        y: 0px;
+                        width: scroll.visible-width;
+                        alignment: start;
+                        Text { text: StepState.review; wrap: word-wrap; color: transparent; }
+                    }
+                    TextInput {
+                        y: 0px;
+                        width: scroll.visible-width;
+                        height: max(scroll.visible-height, measure.preferred-height);
+                        text: StepState.review;
+                        read-only: true;
+                        single-line: false;
+                        wrap: word-wrap;
+                        color: Palette.foreground;
+                        selection-background-color: Palette.selection-background;
+                        selection-foreground-color: Palette.selection-foreground;
+                    }
+                }
+                HorizontalLayout {
+                    alignment: end;
+                    spacing: 8px;
+                    Button { text: @tr("Cancel"); clicked => { StepState.kind = 0; } }
+                    Button {
+                        text: StepState.kind == 1 ? @tr("Attach") : StepState.kind == 2 ? @tr("Add") : @tr("Delete");
+                        primary: true;
+                        enabled: StepState.can-confirm;
+                        clicked => { StepState.confirm(); }
+                    }
+                }
+            }
+        }
+    }
+}

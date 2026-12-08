@@ -1,5 +1,6 @@
 //! UI-independent logic: settings, the project model, inheritance and storage. Keep Slint out of this crate so a CLI
 //! can reuse it.
+pub mod bind;
 pub mod chain;
 pub mod contract;
 pub mod exchange;

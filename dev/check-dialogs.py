@@ -46,7 +46,7 @@ def check_dialog(page, title, marker, env):
         time.sleep(.4)
         rows = words("before")
         assert any(row["text"] == marker for row in rows), f"Missing {page} dialog"
-        if page in ("menu", "about", "manage"):
+        if page in ("menu", "about", "manage", "promote", "delete-operation"):
             if page == "menu":
                 combo = next(row for row in rows if row["text"] == "Light")
                 click(int(combo["left"]) + int(combo["width"]) // 2, int(combo["top"]) + int(combo["height"]) // 2)
@@ -98,7 +98,8 @@ with tempfile.TemporaryDirectory(prefix="fastapiclient-dialogs-") as data:
         time.sleep(.5)
         assert server.poll() is None, "Private Xvfb failed to start"
         for page, title, marker in [("envs", "Environments", "JSON"), ("export", "Export", "Projects"), ("import", "Import", "Format"),
-                                    ("menu", "Preferences", "Appearance"), ("about", "FastApiClient", "Version"), ("manage", "Manage", "Global")]:
+                                    ("menu", "Preferences", "Appearance"), ("about", "FastApiClient", "Version"), ("manage", "Manage", "Rename"),
+                                    ("promote", "Add", "Cancel"), ("delete-operation", "Delete", "Cancel")]:
             check_dialog(page, title, marker, env)
     finally:
         server.terminate()

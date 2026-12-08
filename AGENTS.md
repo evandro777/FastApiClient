@@ -82,7 +82,10 @@ System deps: `libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev
 - `contract_view.rs` only marks the project dirty while typing; never route draft edits through `flush`'s changed branch, which would cancel Sends. `ContractState.view` returns to 0 on a tree selection or project change. Source uses undo slot 3. Export refusals are transfer messages 25 (draft) and 26 (errors). Snapshot pages: `design`, `source`, `source-syntax`, `source-errors`, `reconcile`, `docs-draft`.
 - `openapi::readiness` is the one judge of a case: Send, the import counts and the Try banner use it. Never evaluate `$prompt`/`$response` there. A new `Reason` needs a code in `show_readiness` and `Tr.case-reason`. Compute it only for the selected case.
 - `Request::openapi_path_values` holds non-empty values only; an absent one falls back to the environment. Rows live in `Tables[3]` and follow `openapi_path_parameters` (also on cases unbound by Apply, which still send with them). Snapshot page: `try`.
-- `PLAN_OPENAPI_UX.md` remaining: request bodies and security in Try, attach/promote, delete-operation flow, safe Markdown, tailored Design forms.
+- `core/bind.rs` is the one way between loose requests and the contract (attach, promote, delete operation; `new_contract` starts an empty one). Never copy a value, credential, example or server into the contract. The review dialog (`step.slint`, `step_view.rs`) runs the change on a clone, so it cannot disagree with Confirm. Confirm invalidates the project's responses like a delete, since positions move. Snapshot pages: `unbound`, `attach`, `promote`, `delete-operation`.
+- The contract validator cannot read integers beyond 64 bits: `contract::modest` rounds them in the copy it validates only.
+- Descriptions are Markdown from an untrusted contract: `openapi_html::markdown` escapes raw HTML, drops images and filters link schemes. The app uses Slint `StyledText`, which rejects headings, tables and images, so those show as source; `on_open_link` opens only http(s).
+- `PLAN_OPENAPI_UX.md` remaining: forms for request bodies and security filled from the contract, tailored Design forms.
 - Never pipe `scripts/ui-snapshot.sh` into `head`/`grep -m`: a killed script leaves Xvfb `:99` and the app running, and later snapshots capture that stale window.
 
 ## Translations

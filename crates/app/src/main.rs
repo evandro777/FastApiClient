@@ -1,4 +1,5 @@
 use fastapiclient_core::{
+    bind,
     chain::{self, Responses},
     contract,
     http::{self, Error, Response},
@@ -10,7 +11,7 @@ use fastapiclient_core::{
     workspace::{Deleted, Kind, Node, Sel, Workspace},
 };
 use serde_json::Value;
-use slint::{Model, ModelRc, SharedString, VecModel};
+use slint::{Model, ModelRc, SharedString, StyledText, VecModel};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -35,6 +36,7 @@ mod history;
 mod instance;
 mod payload;
 mod sending;
+mod step_view;
 mod transfer;
 mod validation;
 
@@ -296,9 +298,10 @@ fn main() {
             refresh(&ui, &c, false);
         }
         Ok("prompt") if fixture_run => fixtures::prompt(&ui),
-        Ok(p @ ("design" | "source" | "source-syntax" | "source-errors" | "reconcile" | "docs-draft"))
-            if fixture_run =>
-        {
+        Ok(
+            p @ ("design" | "source" | "source-syntax" | "source-errors" | "reconcile" | "docs-draft" | "attach"
+            | "promote" | "delete-operation"),
+        ) if fixture_run => {
             fixtures::contract(&ui, p, fixture_mode.unwrap_or(1) as u8);
         }
         Ok("url-preview") if fixture_run => {
@@ -696,18 +699,29 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
             .and_then(|s| app.ws.projects.get(s.project))
             .and_then(|p| p.openapi.as_ref());
         let (mut method, mut path, mut blocks) = (String::new(), String::new(), vec![]);
+        let (mut summary, mut description) = (String::new(), "");
         if let Some((document, pointer)) = document.zip(operation.as_deref())
             && let Some(o) = openapi::operations(document).into_iter().find(|o| o.pointer == pointer)
         {
             (method, path) = (o.method.to_ascii_uppercase(), o.path.to_owned());
-            blocks = openapi::docs(document, pointer)
-                .into_iter()
-                .map(|(section, text)| DocBlock {
-                    section,
-                    text: text.into(),
-                })
-                .collect();
+            description = o.value.get("description").and_then(Value::as_str).unwrap_or("");
+            for (section, text) in openapi::docs(document, pointer) {
+                if section == 0 {
+                    summary = text;
+                } else {
+                    blocks.push(DocBlock {
+                        section,
+                        text: text.into(),
+                    });
+                }
+            }
         }
+        ui.set_operation_summary(summary.into());
+        ui.set_has_operation_description(!description.is_empty());
+        // shortcut: Slint styles a subset, so a heading, table or image shows the source; translate those if asked.
+        ui.set_operation_description(
+            StyledText::from_markdown(description).unwrap_or_else(|_| StyledText::from_plain_text(description)),
+        );
         ui.set_operation_method(method.into());
         ui.set_operation_path(path.into());
         ui.set_operation_docs(ModelRc::new(VecModel::from(blocks)));
@@ -864,6 +878,13 @@ fn show_readiness(ui: &Main, c: &Ctx) {
         ui.set_case_reasons("".into());
         return;
     };
+    let (state, lines) = readiness_lines(ui, &reasons);
+    ui.set_case_state(state);
+    ui.set_case_reasons(lines.into());
+}
+
+/// The state number (0 ready, 1 needs values, 2 cannot send) and the reasons in words.
+fn readiness_lines(ui: &Main, reasons: &[Reason]) -> (i32, String) {
     let tr = ui.global::<Tr>();
     let lines: Vec<String> = reasons
         .iter()
@@ -879,16 +900,18 @@ fn show_readiness(ui: &Main, c: &Ctx) {
                 Reason::PathValue(name) => (7, name.as_str()),
                 Reason::QueryValue(name) => (8, name.as_str()),
                 Reason::HeaderValue(name) => (9, name.as_str()),
+                Reason::ClientCertificate => (10, ""),
+                Reason::Variable(name) => (11, name.as_str()),
             };
             tr.invoke_case_reason(kind, name.into()).into()
         })
         .collect();
-    ui.set_case_state(if reasons.iter().any(Reason::blocks) {
+    let state = if reasons.iter().any(Reason::blocks) {
         2
     } else {
         i32::from(!reasons.is_empty())
-    });
-    ui.set_case_reasons(lines.join(" ").into());
+    };
+    (state, lines.join(" "))
 }
 
 fn clear_live_progress(ui: &Main, c: &Ctx) {
@@ -1113,6 +1136,20 @@ fn env_op(ui: &Main, c: &Ctx, op: impl FnOnce(&mut Workspace, usize) -> Option<u
     refresh_envs(ui, &c.app.borrow().ws);
 }
 
+fn is_web_url(url: &str) -> bool {
+    let url = url.to_ascii_lowercase();
+    url.starts_with("http://") || url.starts_with("https://")
+}
+
+fn open_url(url: String) {
+    // Waiting in a thread reaps the child; a dropped `Child` would stay a zombie until exit.
+    std::thread::spawn(move || {
+        if let Err(e) = std::process::Command::new("xdg-open").arg(url).status() {
+            eprintln!("cannot open the link: {e}");
+        }
+    });
+}
+
 fn wire(ui: &Main, c: &Ctx, settings: Settings) {
     ui.on_filter_edited({
         let (weak, c) = (ui.as_weak(), c.clone());
@@ -1152,6 +1189,24 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                 let mut app = c.app.borrow_mut();
                 let Some(i) = app.ws.add_case() else { return };
                 forget_response_values(&c, &app.ws.projects[i].id);
+                save(&ui, &mut app, i);
+            }
+            refresh(&ui, &c, true);
+        }
+    });
+    ui.on_add_contract({
+        let (weak, c) = (ui.as_weak(), c.clone());
+        move || {
+            let ui = weak.unwrap();
+            flush(&ui, &c);
+            {
+                let mut app = c.app.borrow_mut();
+                let Some(i) = app.ws.sel.map(|s| s.project) else { return };
+                // The menu offers this only without a contract, so the one refusal left is a draft being there.
+                if bind::new_contract(&mut app.ws.projects[i]).is_err() {
+                    return;
+                }
+                app.ws.select_project(i);
                 save(&ui, &mut app, i);
             }
             refresh(&ui, &c, true);
@@ -1379,6 +1434,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
         move |name| contract_view::rename(&weak.unwrap(), &c, &name)
     });
     contract_view::wire(ui, c);
+    step_view::wire(ui, c);
     ui.on_delete_selected({
         let (weak, c) = (ui.as_weak(), c.clone());
         move || {
@@ -1935,16 +1991,12 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             }
         }
     });
-    ui.on_open_website(|| {
-        // Waiting in a thread reaps the child; a dropped `Child` would stay a zombie until exit.
-        std::thread::spawn(|| {
-            if let Err(e) = std::process::Command::new("xdg-open")
-                .arg(env!("CARGO_PKG_REPOSITORY"))
-                .status()
-            {
-                eprintln!("cannot open the website: {e}");
-            }
-        });
+    ui.on_open_website(|| open_url(env!("CARGO_PKG_REPOSITORY").into()));
+    // A description comes from whoever wrote the contract: only web pages, never `file:` or another handler.
+    ui.on_open_link(|url| {
+        if is_web_url(&url) {
+            open_url(url.into());
+        }
     });
     let settings = Rc::new(RefCell::new(settings));
     // Saved as soon as it changes: a killed session would otherwise lose the choice.

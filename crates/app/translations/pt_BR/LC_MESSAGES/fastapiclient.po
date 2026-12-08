@@ -196,12 +196,172 @@ msgid "The operation is no longer in the contract."
 msgstr "A operação não está mais no contrato."
 
 msgctxt "Tr"
-msgid "Request bodies from the contract are not supported yet."
-msgstr "Corpos de requisição do contrato ainda não são compatíveis."
+msgid "The operation requires a request body: add one in Body."
+msgstr "A operação exige um corpo de requisição: adicione um em Corpo."
 
 msgctxt "Tr"
-msgid "The operation's security is not supported yet."
-msgstr "A segurança da operação ainda não é compatível."
+msgid "The operation requires credentials: set them in Auth, Headers or Params."
+msgstr "A operação exige credenciais: defina-as em Autenticação, Cabeçalhos ou Parâmetros."
+
+msgctxt "Tr"
+msgid "The operation requires a client certificate, which is not supported."
+msgstr "A operação exige um certificado de cliente, o que não é compatível."
+
+msgctxt "Tr"
+msgid "Variable {} is not set in the active environment."
+msgstr "A variável {} não está definida no ambiente ativo."
+
+msgctxt "Tr"
+msgid "Apply or discard the draft in Source first."
+msgstr "Aplique ou descarte o rascunho em Fonte primeiro."
+
+msgctxt "Tr"
+msgid "The request or operation is not there any more."
+msgstr "A requisição ou operação não existe mais."
+
+msgctxt "Tr"
+msgid "No operation in the contract uses this method."
+msgstr "Nenhuma operação do contrato usa este método."
+
+msgctxt "Tr"
+msgid "That is not a route. Start with / and use {{name}} only as a whole segment."
+msgstr "Isso não é uma rota. Comece com / e use {{name}} apenas como um segmento inteiro."
+
+msgctxt "Tr"
+msgid "The contract already has this operation. Use Attach to operation instead."
+msgstr "O contrato já tem esta operação. Use Vincular à operação."
+
+msgctxt "Tr"
+msgid "The contract has errors, or this change would add one. See Source."
+msgstr "O contrato tem erros, ou esta alteração criaria um. Veja em Fonte."
+
+msgctxt "Tr"
+msgid "URL now: {}\nURL after: {}"
+msgstr "URL atual: {}\nURL depois: {}"
+
+msgctxt "Tr"
+msgid "Sends to: {}"
+msgstr "Envia para: {}"
+
+msgctxt "Tr"
+msgid "WARNING: this changes where the request goes. Today it goes to: {}"
+msgstr "ATENÇÃO: isto muda o destino da requisição. Hoje ela vai para: {}"
+
+msgctxt "Tr"
+msgid "The contract declares: {}"
+msgstr "O contrato declara: {}"
+
+msgctxt "Tr"
+msgid "The request keeps its query, headers, body and auth."
+msgstr "A requisição mantém a consulta, os cabeçalhos, o corpo e a autenticação."
+
+msgctxt "Tr"
+msgid "Published as the operation's summary: {}"
+msgstr "Publicado como resumo da operação: {}"
+
+msgctxt "Tr"
+msgid "This project gets a new contract. Only names are written to it: no values, credentials or server."
+msgstr "Este projeto ganha um novo contrato. Apenas nomes são gravados nele: sem valores, credenciais ou servidor."
+
+msgctxt "Tr"
+msgid "Only names are written to the contract: no values, credentials or server. Comments and layout of its source may change."
+msgstr "Apenas nomes são gravados no contrato: sem valores, credenciais ou servidor. Comentários e formatação do código-fonte podem mudar."
+
+msgctxt "Tr"
+msgid "After this the case is ready to send."
+msgstr "Depois disso o caso estará pronto para envio."
+
+msgctxt "Tr"
+msgid "After this the case needs values. {}"
+msgstr "Depois disso o caso precisará de valores. {}"
+
+msgctxt "Tr"
+msgid "After this the case CANNOT be sent. {}"
+msgstr "Depois disso o caso NÃO poderá ser enviado. {}"
+
+msgctxt "Tr"
+msgid "It has no cases."
+msgstr "Não tem casos."
+
+msgctxt "Tr"
+msgid "1 case will be deleted. This cannot be undone."
+msgstr "1 caso será excluído. Isso não pode ser desfeito."
+
+msgctxt "Tr"
+msgid "{} cases will be deleted. This cannot be undone."
+msgstr "{} casos serão excluídos. Isso não pode ser desfeito."
+
+msgctxt "Tr"
+msgid "1 case will be kept as an unbound request."
+msgstr "1 caso será mantido como requisição sem vínculo."
+
+msgctxt "Tr"
+msgid "{} cases will be kept as unbound requests."
+msgstr "{} casos serão mantidos como requisições sem vínculo."
+
+msgctxt "StepDialog"
+msgid "Attach to an operation"
+msgstr "Vincular a uma operação"
+
+msgctxt "StepDialog"
+msgid "Add to the contract"
+msgstr "Adicionar ao contrato"
+
+msgctxt "StepDialog"
+msgid "Delete operation"
+msgstr "Excluir operação"
+
+msgctxt "StepDialog"
+msgid "Keep its cases as unbound requests"
+msgstr "Manter os casos como requisições sem vínculo"
+
+msgctxt "StepDialog"
+msgid "Delete its cases too"
+msgstr "Excluir os casos também"
+
+msgctxt "StepDialog"
+msgid "Route in the contract. Write a segment that varies as {{name}}."
+msgstr "Rota no contrato. Escreva um segmento variável como {{name}}."
+
+msgctxt "StepDialog"
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgctxt "StepDialog"
+msgid "Attach"
+msgstr "Vincular"
+
+msgctxt "StepDialog"
+msgid "Add"
+msgstr "Adicionar"
+
+msgctxt "StepDialog"
+msgid "Delete"
+msgstr "Excluir"
+
+msgctxt "Main"
+msgid "Delete operation…"
+msgstr "Excluir operação…"
+
+msgctxt "Main"
+msgid "Not part of the contract."
+msgstr "Fora do contrato."
+
+msgctxt "Main"
+msgid "Attach to operation…"
+msgstr "Vincular à operação…"
+
+msgctxt "Main"
+msgid "Add to contract…"
+msgstr "Adicionar ao contrato…"
+
+msgctxt "ManageMenu"
+msgid "Add request to a contract…"
+msgstr "Adicionar requisição a um contrato…"
+
+msgctxt "ManageMenu"
+msgid "Add OpenAPI contract"
+msgstr "Adicionar contrato OpenAPI"
 
 msgctxt "Tr"
 msgid "Server variables are not supported yet."
@@ -440,12 +600,12 @@ msgid "This request uploads the file {} to {}. Only send it if you trust that se
 msgstr "Esta requisição envia o arquivo {} para {}. Envie apenas se você confiar nesse servidor."
 
 msgctxt "Tr"
-msgid "This OpenAPI operation needs a body, security, reference or parameter behavior that FastApiClient cannot send yet."
-msgstr "Esta operação OpenAPI exige um corpo, segurança, referência ou comportamento de parâmetro que o FastApiClient ainda não pode enviar."
+msgid "This OpenAPI operation uses something FastApiClient cannot send. The case bar says what."
+msgstr "Esta operação OpenAPI usa algo que o FastApiClient não consegue enviar. A barra do caso diz o quê."
 
 msgctxt "Tr"
-msgid "Fill the required OpenAPI parameters in Params or the active environment before sending."
-msgstr "Preencha os parâmetros OpenAPI obrigatórios em Parâmetros ou no ambiente ativo antes de enviar."
+msgid "The case is missing something the operation requires. The case bar says what."
+msgstr "Falta no caso algo que a operação exige. A barra do caso diz o quê."
 
 msgctxt "VarList"
 msgid "No variables in the active environment"

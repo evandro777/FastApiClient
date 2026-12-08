@@ -1591,6 +1591,9 @@ mod tests {
         );
 
         project.openapi.as_mut().unwrap()["paths"]["/records/{id}"]["get"]["requestBody"] = json!({"required": true});
+        assert!(matches!(prepare(&project, &[], &request), Err(Error::OpenApiValues)));
+        project.openapi.as_mut().unwrap()["paths"]["/records/{id}"]["get"]["parameters"] =
+            json!([{"name": "c", "in": "cookie"}]);
         assert!(matches!(
             prepare(&project, &[], &request),
             Err(Error::OpenApiUnsupported)

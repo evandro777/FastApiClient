@@ -3,7 +3,7 @@ use serde_json::Value;
 
 use crate::{
     exchange::ImportError,
-    model::{Environment, Folder, KeyValue, Project, Request},
+    model::{Auth, Body, Environment, Folder, KeyValue, Project, Request},
 };
 
 pub(crate) const METHODS: [&str; 8] = ["get", "put", "post", "delete", "options", "head", "patch", "trace"];
@@ -21,7 +21,7 @@ fn string(v: Option<&Value>) -> &str {
     v.and_then(Value::as_str).unwrap_or("")
 }
 
-fn safe_parameter_name(name: &str) -> bool {
+pub(crate) fn safe_parameter_name(name: &str) -> bool {
     !name.is_empty()
         && !name.trim().is_empty()
         && name == name.trim()
@@ -122,13 +122,10 @@ pub fn docs(document: &Value, pointer: &str) -> Vec<(i32, String)> {
     let value = operation.value;
     let pretty = |v: &Value| serde_json::to_string_pretty(v).unwrap_or_default();
     let mut out = vec![];
-    let head: Vec<&str> = ["summary", "description"]
-        .iter()
-        .map(|key| string(value.get(*key)))
-        .filter(|text| !text.is_empty())
-        .collect();
-    if !head.is_empty() {
-        out.push((0, head.join("\n\n")));
+    // The summary only: the description is Markdown, which the caller renders itself.
+    let summary = string(value.get("summary"));
+    if !summary.is_empty() {
+        out.push((0, summary.to_owned()));
     }
     let parameters: Vec<String> = path_parameters(operation.path_item, value)
         .iter()
@@ -284,7 +281,7 @@ pub(crate) fn case(project: &Project, document: &Value, operation: &Operation) -
         if relative.is_empty() {
             format!("{{{{_openapi_server}}}}{path}")
         } else {
-            format!("{{{{_openapi_server}}}}/{relative}{}", path.trim_start_matches('/'))
+            format!("{{{{_openapi_server}}}}/{relative}{path}")
         }
     } else {
         format!("{}{}", server.trim_end_matches('/'), path)
@@ -391,28 +388,62 @@ fn yaml(value: &Value) -> Option<serde_yaml_ng::Value> {
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum Reason {
     OperationGone,
+    /// A required request body, and the case has none.
     Body,
+    /// The operation wants credentials the case does not send.
     Security,
+    /// A security scheme this client cannot perform (client certificates).
+    ClientCertificate,
     ServerVariables,
-    /// The case's URL holds something that is not one of the operation's path parameters.
+    /// The case's URL does not end in the operation's route, or has no usable base before it.
     Url,
     /// A parameter (its name or `$ref`) that is a reference, a cookie, or encoded in a way not implemented.
     Parameter(String),
     /// No usable `_openapi_server` in the active environment.
     Server,
+    /// An environment variable the case's base address needs.
+    Variable(String),
     PathValue(String),
     QueryValue(String),
     HeaderValue(String),
 }
 
 impl Reason {
-    /// The client cannot do it at all; the other reasons are values the user can supply.
+    /// The client cannot do it at all; the other reasons are things the user can supply.
     pub fn blocks(&self) -> bool {
-        !matches!(
+        matches!(
             self,
-            Reason::Server | Reason::PathValue(_) | Reason::QueryValue(_) | Reason::HeaderValue(_)
+            Reason::OperationGone
+                | Reason::ClientCertificate
+                | Reason::ServerVariables
+                | Reason::Url
+                | Reason::Parameter(_)
         )
     }
+}
+
+/// The route as it appears at the end of a case's URL: `{id}` is the template `{{id}}`.
+pub(crate) fn templated(path: &str, names: &[String]) -> String {
+    names.iter().fold(path.to_owned(), |route, name| {
+        route.replace(&format!("{{{name}}}"), &format!("{{{{{name}}}}}"))
+    })
+}
+
+/// `/paths/~1a~1{id}/get` -> `/a/{id}`.
+pub(crate) fn route_of(pointer: &str) -> String {
+    let key = pointer.trim_start_matches("/paths/");
+    let key = key.rsplit_once('/').map_or(key, |(path, _)| path);
+    key.replace("~1", "/").replace("~0", "~")
+}
+
+/// A local `$ref` followed once; anything else is itself.
+fn local<'a>(document: &'a Value, value: &'a Value) -> &'a Value {
+    value
+        .get("$ref")
+        .and_then(Value::as_str)
+        .and_then(|r| r.strip_prefix('#'))
+        .and_then(|pointer| document.pointer(pointer))
+        .unwrap_or(value)
 }
 
 /// Whether a template will have a value at Send. `$prompt` and `$response` count without being evaluated: asking
@@ -429,6 +460,100 @@ fn supplied(project: &Project, template: &str) -> bool {
     missing.is_empty() && !value.is_empty()
 }
 
+/// One alternative of the requirement has to be met with what the user set on the case, folder or project.
+fn security(
+    project: &Project,
+    folders: &[&Folder],
+    request: &Request,
+    headers: &[KeyValue],
+    document: &Value,
+    operation: &Value,
+) -> Option<Reason> {
+    let alternatives = operation
+        .get("security")
+        .or_else(|| document.get("security"))?
+        .as_array()?;
+    if alternatives.is_empty() {
+        return None;
+    }
+    let auth_chain: Vec<&Auth> = std::iter::once(&project.auth)
+        .chain(folders.iter().map(|f| &f.auth))
+        .chain([&request.auth])
+        .collect();
+    let sent = |pairs: &[KeyValue], name: &str| {
+        pairs
+            .iter()
+            .any(|p| p.enabled && p.key.eq_ignore_ascii_case(name) && supplied(project, &p.value))
+    };
+    let authorization = sent(headers, "authorization")
+        || match crate::resolve::effective_auth(&auth_chain) {
+            Auth::Basic(b) => !b.username.is_empty() || !b.password.is_empty(),
+            Auth::Bearer(token) => supplied(project, token),
+            _ => false,
+        };
+    let mut certificate_only = true;
+    for alternative in alternatives {
+        let mut met = true;
+        let mut certificate = false;
+        for name in alternative.as_object().into_iter().flat_map(|o| o.keys()) {
+            let scheme = document
+                .pointer("/components/securitySchemes")
+                .and_then(|schemes| schemes.get(name))
+                .map_or(&Value::Null, |s| local(document, s));
+            let (kind, key) = (string(scheme.get("type")), string(scheme.get("name")));
+            certificate |= kind == "mutualTLS";
+            met &= match (kind, string(scheme.get("in"))) {
+                ("mutualTLS", _) => false,
+                ("apiKey", "header") => sent(headers, key),
+                ("apiKey", "query") => sent(&request.query, key),
+                ("apiKey", "cookie") => sent(headers, "cookie"),
+                _ => authorization,
+            };
+        }
+        if met {
+            return None;
+        }
+        certificate_only &= certificate;
+    }
+    Some(if certificate_only {
+        Reason::ClientCertificate
+    } else {
+        Reason::Security
+    })
+}
+
+/// The part of the URL before the route belongs to the case: the contract's server, or the user's own address.
+fn base_address(project: &Project, request: &Request, route: &str) -> Option<Reason> {
+    let route = templated(route, &request.openapi_path_parameters);
+    let Some(base) = request.url.strip_suffix(&route) else {
+        return Some(Reason::Url);
+    };
+    if request.openapi_server_required && base.starts_with("{{_openapi_server}}") {
+        let (server, missing) = crate::resolve::substitute(base, project.active_values());
+        return (!missing.is_empty() || !(server.starts_with("http://") || server.starts_with("https://")))
+            .then_some(Reason::Server);
+    }
+    let mut literal = String::new();
+    let mut rest = base;
+    while let Some((before, after)) = rest.split_once("{{") {
+        let Some((name, after)) = after.split_once("}}") else {
+            return Some(Reason::Url);
+        };
+        literal.push_str(before);
+        let template = format!("{{{{{name}}}}}");
+        if !supplied(project, &template) {
+            return Some(Reason::Variable(name.trim().to_owned()));
+        }
+        rest = after;
+    }
+    literal.push_str(rest);
+    if literal.contains('{') {
+        return Some(Reason::ServerVariables);
+    }
+    let absolute = base.starts_with("{{") || base.starts_with("http://") || base.starts_with("https://");
+    (!absolute).then_some(Reason::Url)
+}
+
 /// Empty means ready. Requests without a binding have no contract to meet. `folders` is the chain Send inherits from.
 pub fn readiness(project: &Project, folders: &[&Folder], request: &Request) -> Vec<Reason> {
     let (Some(document), Some(pointer)) = (project.openapi.as_ref(), request.openapi_operation.as_deref()) else {
@@ -442,38 +567,11 @@ pub fn readiness(project: &Project, folders: &[&Folder], request: &Request) -> V
         .and_then(|(path, _)| document.pointer(path))
         .unwrap_or(&Value::Null);
     let mut reasons = vec![];
-    if operation.get("requestBody").is_some() {
+    let required_body = operation
+        .get("requestBody")
+        .is_some_and(|body| local(document, body).get("required").and_then(Value::as_bool) == Some(true));
+    if required_body && request.body == Body::None {
         reasons.push(Reason::Body);
-    }
-    let security = operation.get("security").or_else(|| document.get("security"));
-    if security.is_some_and(|v| !v.as_array().is_some_and(Vec::is_empty)) {
-        reasons.push(Reason::Security);
-    }
-    let server = operation
-        .pointer("/servers/0")
-        .or_else(|| path_item.pointer("/servers/0"))
-        .or_else(|| document.pointer("/servers/0"));
-    if server.is_some_and(|v| {
-        v.get("variables")
-            .is_some_and(|v| v.as_object().is_none_or(|variables| !variables.is_empty()))
-    }) {
-        reasons.push(Reason::ServerVariables);
-    }
-    let known = |name: &str| {
-        request.openapi_path_parameters.iter().any(|p| p == name)
-            || request.openapi_server_required && name == "_openapi_server"
-    };
-    let absolute = request.url.starts_with("http://") || request.url.starts_with("https://");
-    if !(absolute || request.openapi_server_required)
-        || (request.url.split("{{").skip(1)).any(|part| part.split_once("}}").is_none_or(|(name, _)| !known(name)))
-    {
-        reasons.push(Reason::Url);
-    }
-    if request.openapi_server_required {
-        let (server, missing) = crate::resolve::substitute("{{_openapi_server}}", project.active_values());
-        if !missing.is_empty() || !(server.starts_with("http://") || server.starts_with("https://")) {
-            reasons.push(Reason::Server);
-        }
     }
     // What Send would put on the wire: an inherited header counts, unless the case's own overrides it.
     let chain: Vec<&[KeyValue]> = std::iter::once(project.headers.as_slice())
@@ -481,6 +579,8 @@ pub fn readiness(project: &Project, folders: &[&Folder], request: &Request) -> V
         .chain([request.headers.as_slice()])
         .collect();
     let headers = crate::resolve::merge_headers(&chain);
+    reasons.extend(security(project, folders, request, &headers, document, operation));
+    reasons.extend(base_address(project, request, &route_of(pointer)));
     for parameter in path_parameters(path_item, operation) {
         let (name, location) = (string(parameter.get("name")), string(parameter.get("in")));
         if parameter.get("$ref").is_some()
@@ -600,10 +700,10 @@ mod tests {
 
     #[test]
     fn readiness_names_every_reason() {
-        let source = r##"{"openapi":"3.1.0","info":{"title":"D","version":"1"},"security":[{"k":[]}],"paths":{"/a/{id}":{"post":{"requestBody":{},"servers":[{"url":"https://{h}","variables":{"h":{"default":"x"}}}],"parameters":[{"name":"c","in":"cookie"},{"$ref":"#/components/parameters/P"},{"name":"id","in":"path","required":true},{"name":"q","in":"query","required":true},{"name":"H","in":"header","required":true}]}},"/b":{"get":{}}}}"##;
+        let source = r##"{"openapi":"3.1.0","info":{"title":"D","version":"1"},"security":[{"k":[]}],"components":{"securitySchemes":{"k":{"type":"apiKey","in":"header","name":"X-Key"},"t":{"type":"mutualTLS"}}},"paths":{"/a/{id}":{"post":{"requestBody":{"required":true},"servers":[{"url":"https://{h}","variables":{"h":{"default":"x"}}}],"parameters":[{"name":"c","in":"cookie"},{"$ref":"#/components/parameters/P"},{"name":"id","in":"path","required":true},{"name":"q","in":"query","required":true},{"name":"H","in":"header","required":true}]}},"/b":{"get":{}}}}"##;
         let (mut project, ready, needs, blocked) = import(source).unwrap();
-        // `/b` only lacks a server; the global security blocks it all the same.
-        assert_eq!((ready, needs, blocked), (0, 0, 2));
+        // `/b` only lacks things the user can supply.
+        assert_eq!((ready, needs, blocked), (0, 1, 1));
         let request = project.requests.iter().find(|r| r.method == "POST").unwrap();
         let reasons = readiness(&project, &[], request);
         // A header set once on the project counts, in any letter case, once the case's blank row is off.
@@ -625,13 +725,31 @@ mod tests {
             assert!(reasons.contains(&reason), "{reason:?} in {reasons:?}");
         }
 
-        project.openapi.as_mut().unwrap()["security"] = serde_json::json!([]);
+        // The case's own body and credentials count.
+        let mut filled = request.clone();
+        filled.body = Body::Json("{}".into());
+        filled.headers.push(KeyValue::new("x-key", "secret"));
+        let reasons = readiness(&project, &[], &filled);
+        assert!(!reasons.contains(&Reason::Body) && !reasons.contains(&Reason::Security));
+
         let mut get = project.requests.iter().find(|r| r.method == "GET").unwrap().clone();
+        assert_eq!(readiness(&project, &[], &get), [Reason::Security, Reason::Server]);
+        project.openapi.as_mut().unwrap()["security"] = serde_json::json!([{"t": []}]);
+        assert!(readiness(&project, &[], &get).contains(&Reason::ClientCertificate));
+        project.openapi.as_mut().unwrap()["security"] = serde_json::json!([{"t": []}, {}]);
         assert_eq!(readiness(&project, &[], &get), [Reason::Server]);
         get.url = "{{other}}/b".into();
-        assert!(readiness(&project, &[], &get).contains(&Reason::Url));
+        assert_eq!(readiness(&project, &[], &get), [Reason::Variable("other".into())]);
+        get.url = "https://e.test/elsewhere".into();
+        assert_eq!(readiness(&project, &[], &get), [Reason::Url]);
         get.openapi_operation = Some("/paths/~1gone/get".into());
         assert_eq!(readiness(&project, &[], &get), [Reason::OperationGone]);
+    }
+
+    #[test]
+    fn a_relative_server_keeps_the_slash_before_the_route() {
+        let source = r#"{"openapi":"3.1.0","info":{"title":"D","version":"1"},"servers":[{"url":"/v1/"}],"paths":{"/pets":{"get":{}}}}"#;
+        assert_eq!(import(source).unwrap().0.requests[0].url, "{{_openapi_server}}/v1/pets");
     }
 
     #[test]

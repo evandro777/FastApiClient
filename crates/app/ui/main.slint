@@ -3,7 +3,8 @@ import { AlertIcon, CloseButton, GhostButton, SearchBox, StepButton, TabBar, Tab
 import { CodeEdit, CodeEditing, CodeChange, ColorRun, ColorLine, ColoredText } from "code-edit.slint";
 import { EnvEditor } from "env-editor.slint";
 import { ContractState, ContractView, FieldRow } from "contract.slint";
-export { ContractState, FieldRow }
+import { StepDialog, StepState } from "step.slint";
+export { ContractState, FieldRow, StepState }
 import { KeyValueRow, KeyValueTable } from "kv-table.slint";
 import { MainMenu, ManageMenu } from "menu.slint";
 import { Prompt } from "prompt.slint";
@@ -61,8 +62,10 @@ export global Tr {
     public pure function undefined-vars(names: string) -> string { return @tr("Undefined variables: {}", names); }
     public pure function case-reason(kind: int, name: string) -> string {
         if kind == 0 { return @tr("The operation is no longer in the contract."); }
-        if kind == 1 { return @tr("Request bodies from the contract are not supported yet."); }
-        if kind == 2 { return @tr("The operation's security is not supported yet."); }
+        if kind == 1 { return @tr("The operation requires a request body: add one in Body."); }
+        if kind == 2 { return @tr("The operation requires credentials: set them in Auth, Headers or Params."); }
+        if kind == 10 { return @tr("The operation requires a client certificate, which is not supported."); }
+        if kind == 11 { return @tr("Variable {} is not set in the active environment.", name); }
         if kind == 3 { return @tr("Server variables are not supported yet."); }
         if kind == 4 { return @tr("The URL does not match the operation."); }
         if kind == 5 { return @tr("Parameter {} cannot be sent yet.", name); }
@@ -70,6 +73,35 @@ export global Tr {
         if kind == 7 { return @tr("Path value {} is missing.", name); }
         if kind == 8 { return @tr("Query parameter {} is missing.", name); }
         return @tr("Header {} is missing.", name);
+    }
+    public pure function step-error(kind: int) -> string {
+        if kind == 0 { return @tr("Apply or discard the draft in Source first."); }
+        if kind == 1 { return @tr("The request or operation is not there any more."); }
+        if kind == 2 { return @tr("No operation in the contract uses this method."); }
+        if kind == 3 { return @tr("That is not a route. Start with / and use {{name}} only as a whole segment."); }
+        if kind == 4 { return @tr("The contract already has this operation. Use Attach to operation instead."); }
+        return @tr("The contract has errors, or this change would add one. See Source.");
+    }
+    public pure function step-urls(old: string, new: string) -> string { return @tr("URL now: {}\nURL after: {}", old, new); }
+    public pure function step-sends-to(url: string) -> string { return @tr("Sends to: {}", url); }
+    public pure function step-moves(url: string) -> string { return @tr("WARNING: this changes where the request goes. Today it goes to: {}", url); }
+    public pure function step-declares(names: string) -> string { return @tr("The contract declares: {}", names); }
+    public pure function step-kept() -> string { return @tr("The request keeps its query, headers, body and auth."); }
+    public pure function step-summary(name: string) -> string { return @tr("Published as the operation's summary: {}", name); }
+    public pure function step-private(new-contract: bool) -> string {
+        return new-contract
+            ? @tr("This project gets a new contract. Only names are written to it: no values, credentials or server.")
+            : @tr("Only names are written to the contract: no values, credentials or server. Comments and layout of its source may change.");
+    }
+    public pure function step-state(state: int, reasons: string) -> string {
+        if state == 0 { return @tr("After this the case is ready to send."); }
+        if state == 1 { return @tr("After this the case needs values. {}", reasons); }
+        return @tr("After this the case CANNOT be sent. {}", reasons);
+    }
+    public pure function step-cases(count: int, delete: bool) -> string {
+        if count == 0 { return @tr("It has no cases."); }
+        if delete { return count == 1 ? @tr("1 case will be deleted. This cannot be undone.") : @tr("{} cases will be deleted. This cannot be undone.", count); }
+        return count == 1 ? @tr("1 case will be kept as an unbound request.") : @tr("{} cases will be kept as unbound requests.", count);
     }
     // Name given to a new item before the user renames it. `kind`: 0 project, 1 folder, 2 request, 3 environment.
     public pure function default-name(kind: int) -> string {
@@ -132,8 +164,8 @@ export global Tr {
     public pure function error(kind: int, detail: string, extra: string) -> string {
         if kind == 10 { return @tr("Send stopped because the project changed while it ran. Send again."); }
         if kind == 11 { return @tr("Send stopped: it needed your answer while another request was open. Send again."); }
-        if kind == 12 { return @tr("This OpenAPI operation needs a body, security, reference or parameter behavior that FastApiClient cannot send yet."); }
-        if kind == 13 { return @tr("Fill the required OpenAPI parameters in Params or the active environment before sending."); }
+        if kind == 12 { return @tr("This OpenAPI operation uses something FastApiClient cannot send. The case bar says what."); }
+        if kind == 13 { return @tr("The case is missing something the operation requires. The case bar says what."); }
         if kind == 9 { return @tr("Response dependencies exceed the cache limit."); }
         if kind == 8 { return @tr("The request \"{}\" that this one needs did not return a complete JSON response.", extra); }
         if kind == 0 { return @tr("The URL is not valid."); }
@@ -324,6 +356,11 @@ export component Main inherits Window {
     in property <string> operation-path;
     in property <[DocBlock]> operation-docs;
     in property <string> docs-error;
+    in property <string> operation-summary;
+    in property <styled-text> operation-description;
+    in property <bool> has-operation-description;
+    callback open-link(string);
+    callback add-contract();
     callback new-case();
     callback rename-field(string);
     callback preview-docs();
@@ -554,7 +591,10 @@ export component Main inherits Window {
             new-request => { root.ask-create(false); }
             duplicate => { root.ask-duplicate(); }
             rename => { if root.selected-kind != 3 { root.ask-name(); } }
-            delete => { if root.selected-kind != 3 { root.prompt-kind = 1; root.prompt-open = true; } }
+            delete => {
+                if root.selected-kind == 3 { StepState.open(3); }
+                else { root.prompt-kind = 1; root.prompt-open = true; }
+            }
         }
 
         Divider {
@@ -685,6 +725,7 @@ export component Main inherits Window {
                         min-width: 0px;
                         vertical-alignment: center;
                     }
+                    Button { text: @tr("Delete operation…"); clicked => { StepState.open(3); } }
                     Button { text: @tr("New case"); primary: true; clicked => { root.new-case(); } }
                 }
                 docs-scroll := ScrollView {
@@ -693,13 +734,33 @@ export component Main inherits Window {
                         alignment: start;
                         spacing: 6px;
                         padding-right: 8px;
-                        if root.operation-docs.length == 0: Text {
+                        if root.operation-docs.length == 0 && root.operation-summary == "" && !root.has-operation-description: Text {
                             text: @tr("This operation has no documentation yet.");
                             color: Family.muted;
                         }
+                        if root.operation-summary != "": TextInput {
+                            width: docs-scroll.visible-width - 8px;
+                            text: root.operation-summary;
+                            read-only: true;
+                            single-line: false;
+                            wrap: word-wrap;
+                            color: Palette.foreground;
+                            selection-background-color: Palette.selection-background;
+                            selection-foreground-color: Palette.selection-foreground;
+                        }
+                        if root.has-operation-description: StyledText {
+                            width: docs-scroll.visible-width - 8px;
+                            text: root.operation-description;
+                            selectable: true;
+                            default-color: Palette.foreground;
+                            link-color: Palette.accent-background;
+                            selection-background-color: Palette.selection-background;
+                            selection-foreground-color: Palette.selection-foreground;
+                            link-clicked(url) => { root.open-link(url); }
+                        }
                         for block in root.operation-docs: VerticalLayout {
                             spacing: 4px;
-                            if block.section != 0: Text {
+                            Text {
                                 text: Tr.doc-heading(block.section);
                                 font-weight: Family.section-weight;
                             }
@@ -709,7 +770,7 @@ export component Main inherits Window {
                                 read-only: true;
                                 single-line: false;
                                 wrap: word-wrap;
-                                font-family: block.section == 0 ? "" : CodeEditing.monospace-family;
+                                font-family: CodeEditing.monospace-family;
                                 color: Palette.foreground;
                                 selection-background-color: Palette.selection-background;
                                 selection-foreground-color: Palette.selection-foreground;
@@ -771,6 +832,20 @@ export component Main inherits Window {
                         primary: true;
                         clicked => { root.send(); }
                     }
+                }
+                // A request outside the contract: the two explicit ways in, each reviewed first.
+                if root.selected-kind == 2 && root.has-contract && !root.openapi-bound-request: HorizontalLayout {
+                    spacing: 8px;
+                    Text {
+                        text: @tr("Not part of the contract.");
+                        color: Family.muted;
+                        vertical-alignment: center;
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        overflow: elide;
+                    }
+                    Button { text: @tr("Attach to operation…"); clicked => { StepState.open(1); } }
+                    Button { text: @tr("Add to contract…"); clicked => { StepState.open(2); } }
                 }
                 if root.selected-kind == 2 && root.case-state >= 0: HorizontalLayout {
                     spacing: 6px;
@@ -1222,6 +1297,12 @@ export component Main inherits Window {
         width: root.width;
         height: root.height;
         has-project: root.project-options.length > 0;
+        // A project with a contract offers this on the request itself.
+        can-add-to-contract: root.selected-kind == 2 && !root.has-contract;
+        add-to-contract => { root.manage-open = false; StepState.open(2); }
+        can-add-contract: root.selected-kind >= 0 && !root.has-contract;
+        // The project stays the same, so the Design view opened here is not reset by the refresh.
+        add-contract => { root.manage-open = false; root.add-contract(); ContractState.open(1); }
         // Nothing is created until a name is entered and confirmed.
         new-project => { root.manage-open = false; root.prompt-kind = 5; root.prompt-text = ""; root.prompt-open = true; }
         rename-project => {
@@ -1296,6 +1377,10 @@ export component Main inherits Window {
         dismiss => { root.transfer-open = false; sidebar.focus-tree(); }
     }
     // After the environment editor, so a name or confirmation asked from it draws on top.
+    if StepState.kind != 0: StepDialog {
+        width: root.width;
+        height: root.height;
+    }
     if root.prompt-open: Prompt {
         width: root.width;
         height: root.height;

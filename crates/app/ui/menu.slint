@@ -113,6 +113,10 @@ export component MainMenu inherits MenuCard {
 // Everything about projects: create, rename, delete, import, export, and the project's shared headers and auth.
 export component ManageMenu inherits MenuCard {
     in property <bool> has-project;
+    in property <bool> can-add-to-contract;
+    callback add-to-contract();
+    in property <bool> can-add-contract;
+    callback add-contract();
     callback new-project();
     callback rename-project();
     callback delete-project();
@@ -126,4 +130,6 @@ export component ManageMenu inherits MenuCard {
     Button { text: @tr("Export"); enabled: root.has-project; clicked => { root.export(); } }
     Button { text: @tr("Import"); clicked => { root.import(); } }
     Button { text: @tr("Project details"); enabled: root.has-project; clicked => { root.global-config(); } }
+    if root.can-add-to-contract: Button { text: @tr("Add request to a contract…"); clicked => { root.add-to-contract(); } }
+    if root.can-add-contract: Button { text: @tr("Add OpenAPI contract"); clicked => { root.add-contract(); } }
 }

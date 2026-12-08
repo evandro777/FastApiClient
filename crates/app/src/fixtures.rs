@@ -13,7 +13,24 @@ use crate::Main;
 /// Design and Source on the `openapi-project` contract. `mode` is empty 0, single 1, many 2.
 pub fn contract(ui: &Main, page: &str, mode: u8) {
     let state = ui.global::<crate::ContractState>();
+    let step = ui.global::<crate::StepState>();
     match page {
+        "unbound" => {}
+        // Empty: no operation has the request's method. Single and many: a review that can be confirmed.
+        "attach" => step.invoke_open(1),
+        // Empty: the proposed route already exists. Single and many: a new operation.
+        "promote" => {
+            step.invoke_open(2);
+            if mode != 0 {
+                step.set_route("/pets/{petId}/photos/{photoId}".into());
+                step.invoke_changed();
+            }
+        }
+        "delete-operation" => {
+            step.invoke_open(3);
+            step.set_index(i32::from(mode == 2));
+            step.invoke_changed();
+        }
         "design" => {
             state.set_pointer(["/components", "/info", "/paths/~1pets~1{petId}/get"][mode as usize % 3].into());
             state.invoke_open(1);
@@ -222,7 +239,11 @@ pub fn workspace(mode: usize) -> Workspace {
         "reconcile",
         "docs-draft",
     ];
-    if ["openapi-project", "openapi-docs", "try"].contains(&page.as_str()) || contract_page.contains(&page.as_str()) {
+    let step_page = ["unbound", "attach", "promote", "delete-operation"];
+    if ["openapi-project", "openapi-docs", "try"].contains(&page.as_str())
+        || contract_page.contains(&page.as_str())
+        || step_page.contains(&page.as_str())
+    {
         if ws.projects.is_empty() {
             ws.add_project("Pet Store");
         }
@@ -242,7 +263,7 @@ pub fn workspace(mode: usize) -> Workspace {
         if mode != 0 {
             document["paths"]["/pets/{petId}"]["get"] = serde_json::json!({
                 "summary": "Get pet",
-                "description": "Fetch a pet by its catalog identifier.",
+                "description": "Fetch a pet by its **catalog identifier**. See the [guide](https://example.test/guide).\n\n- Uses `petId`\n- Returns *one* pet",
                 "parameters": [{"name": "petId", "in": "path", "required": true, "schema": {"type": "string"}, "example": "cat/one"}],
                 "responses": {"200": {"description": "The pet record."}, "404": {"description": "No matching pet."}}
             });
@@ -251,13 +272,14 @@ pub fn workspace(mode: usize) -> Workspace {
             document["info"]["title"] = "Pet Store with a very long public API title that has to be cut off".into();
             let get = &mut document["paths"]["/pets/{petId}"]["get"];
             get["tags"] = serde_json::json!(["Pets"]);
-            get["description"] =
-                "Fetch a pet by its catalog identifier. A long description has to wrap inside the page. "
-                    .repeat(4)
-                    .into();
+            get["description"] = format!(
+                "{}\n\n- **Bold** item\n- [Link](https://example.test/guide)",
+                "Fetch a pet by its catalog identifier. A long description has to wrap inside the page. ".repeat(4)
+            )
+            .into();
             get["responses"]["200"]["content"] =
                 serde_json::json!({"application/json": {"schema": {"$ref": "https://schemas.example.test/pet.json"}}});
-            document["paths"]["/stores/{storeId}/inventory/items/{itemId}/availability"] = serde_json::json!({"delete": {"tags": ["Stores"]}, "post": {"tags": ["Stores"], "requestBody": {"content": {}}}});
+            document["paths"]["/stores/{storeId}/inventory/items/{itemId}/availability"] = serde_json::json!({"delete": {"tags": ["Stores"]}, "post": {"tags": ["Stores"], "requestBody": {"content": {}}}, "parameters": [{"name": "storeId", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "itemId", "in": "path", "required": true, "schema": {"type": "string"}}]});
             document["paths"]["/health"] = serde_json::json!({"get": {}});
         }
         project.openapi = Some(document.clone());
@@ -282,6 +304,34 @@ pub fn workspace(mode: usize) -> Workspace {
                 },
             );
         }
+        // A hand-written request beside the contract, and the dialogs that move work in and out of it.
+        if step_page.contains(&page.as_str()) && page != "delete-operation" {
+            project.requests.push(Request {
+                name: "Photo of a pet".into(),
+                method: if mode == 0 && page == "attach" { "PUT" } else { "GET" }.into(),
+                url: if mode == 2 {
+                    "{{host}}/a/very/long/base/path/that/goes/on/pets/42?size=large&token={{token}}".into()
+                } else if mode == 0 {
+                    "{{host}}/pets/{{petId}}".into()
+                } else if page == "promote" {
+                    "https://staging.example.test/pets/42/photos/7".into()
+                } else {
+                    "https://staging.example.test/pets/42".into()
+                },
+                ..Request::default()
+            });
+            let last = project.requests.len() - 1;
+            ws.select(Sel {
+                project: 0,
+                folder: None,
+                request: Some(last),
+            });
+            return ws;
+        }
+        if page == "delete-operation" {
+            ws.select_operation(0, 0);
+            return ws;
+        }
         // The Try states. Empty: values missing. Single: ready. Many: several reasons and path parameters.
         if page == "try" {
             if mode == 0 {
@@ -303,8 +353,10 @@ pub fn workspace(mode: usize) -> Workspace {
                     "aVeryLongPathParameterNameThatMustBeElided",
                     "visitId",
                 ];
-                let get = &mut project.openapi.as_mut().unwrap()["paths"]["/pets/{petId}"]["get"];
-                get["requestBody"] = serde_json::json!({"content": {}});
+                let document = project.openapi.as_mut().unwrap();
+                document["components"] = serde_json::json!({"securitySchemes": {"key": {"type": "mutualTLS"}}});
+                let get = &mut document["paths"]["/pets/{petId}"]["get"];
+                get["requestBody"] = serde_json::json!({"required": true, "content": {}});
                 get["security"] = serde_json::json!([{"key": []}]);
                 get["parameters"] = names
                     .iter()

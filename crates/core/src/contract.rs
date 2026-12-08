@@ -102,7 +102,8 @@ pub fn diagnose(text: &str) -> Result<Report, String> {
     } else {
         None
     };
-    if let Some(error) = position {
+    // Only to locate an error: reading the text directly also trips on numbers `modest` would have rounded.
+    if let Some(error) = position.filter(|_| !report.errors.is_empty()) {
         report.errors = vec![error];
     }
     Ok(report)
@@ -116,12 +117,25 @@ fn unreadable<S: serde::de::DeserializeOwned>(text: &str, format: &str) -> Optio
     }
 }
 
+/// A copy whose integers fit 64 bits: the validator's model cannot read larger ones. Only diagnostics see it.
+fn modest(value: &Value) -> Value {
+    match value {
+        Value::Number(n) if n.as_i64().is_none() && n.as_u64().is_none() => n
+            .as_f64()
+            .and_then(serde_json::Number::from_f64)
+            .map_or(Value::from(0), Value::Number),
+        Value::Array(items) => items.iter().map(modest).collect(),
+        Value::Object(map) => Value::Object(map.iter().map(|(k, v)| (k.clone(), modest(v))).collect()),
+        other => other.clone(),
+    }
+}
+
 /// The validator's model is for diagnostics only: the stored contract stays the generic value.
 fn check<S>(document: &Value, lenient: EnumSet<Options>) -> Result<(Vec<String>, Vec<String>), String>
 where
     S: serde::de::DeserializeOwned + Validate,
 {
-    let spec: S = serde_json::from_value(document.clone()).map_err(|e| e.to_string())?;
+    let spec: S = serde_json::from_value(modest(document)).map_err(|e| e.to_string())?;
     let run = |options| {
         spec.validate(options, None)
             .err()
@@ -353,15 +367,33 @@ pub fn apply(project: &mut Project, unbind: bool) -> Result<(), ApplyError> {
         };
         // Route and method belong to the operation; everything else is the case's own.
         let (a, b) = (openapi::case(project, &old, was), openapi::case(project, &new, now));
-        if a.url != b.url {
-            request.url = b.url;
+        let routes = (
+            openapi::templated(was.path, &a.openapi_path_parameters),
+            openapi::templated(now.path, &b.openapi_path_parameters),
+        );
+        let mut server_required = b.openapi_server_required;
+        match (
+            request.url.strip_suffix(&routes.0),
+            a.url.strip_suffix(&routes.0),
+            b.url.strip_suffix(&routes.1),
+        ) {
+            // A case moves with the contract's server only while it is still on it.
+            (Some(base), Some(old_base), Some(new_base)) => {
+                if base != old_base {
+                    server_required = request.openapi_server_required;
+                }
+                let base = if base == old_base { new_base } else { base };
+                request.url = format!("{base}{}", routes.1);
+            }
+            _ if a.url != b.url => request.url = b.url.clone(),
+            _ => {}
         }
         if a.method != b.method {
             request.method = b.method;
         }
         request.openapi_path_values = moved_values(request, &b.openapi_path_parameters);
         request.openapi_path_parameters = b.openapi_path_parameters;
-        request.openapi_server_required = b.openapi_server_required;
+        request.openapi_server_required = server_required;
         request.openapi_operation = Some(now.pointer.clone());
     }
     next.openapi = Some(new.clone());

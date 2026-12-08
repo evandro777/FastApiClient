@@ -51,6 +51,7 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
     creation(&ui, &c);
     contract_drafts(&ui, &c);
     case_values(&ui, &c);
+    contract_steps(&ui, &c);
     save_recovery(&ui, &c);
     deletion_failures(&ui, &c);
     failed_manual_refresh(&ui, &c, events);
@@ -721,6 +722,61 @@ fn case_values(ui: &Main, c: &Ctx) {
     c.app.borrow_mut().ws.select_project(1);
     refresh(ui, c, true);
     assert_eq!(ui.get_case_state(), -1);
+}
+
+/// Nothing changes until the review is confirmed; the editor's unsaved text is what moves.
+fn contract_steps(ui: &Main, c: &Ctx) {
+    let mut project = Project::new("Loose");
+    project.requests = vec![fastapiclient_core::model::Request {
+        name: "Read".into(),
+        url: "https://e.test/a".into(),
+        ..Default::default()
+    }];
+    c.app.borrow_mut().ws = Workspace::new(vec![project]);
+    c.app.borrow_mut().ws.select(Sel {
+        project: 0,
+        folder: None,
+        request: Some(0),
+    });
+    refresh(ui, c, true);
+    let step = ui.global::<StepState>();
+    ui.set_url("https://e.test/things/9".into());
+    step.invoke_open(2);
+    assert_eq!(step.get_route(), "/things/9");
+    assert!(step.get_can_confirm());
+    assert!(c.app.borrow().ws.projects[0].openapi.is_none());
+    step.set_route("nope".into());
+    step.invoke_changed();
+    assert!(!step.get_can_confirm());
+    step.set_route("/things/{id}".into());
+    step.invoke_changed();
+    step.invoke_confirm();
+    assert_eq!(step.get_kind(), 0);
+    assert!(ui.get_has_contract() && ui.get_openapi_bound_request());
+    assert_eq!(ui.get_url(), "https://e.test/things/{{id}}");
+    assert_eq!(ui.get_case_state(), 0);
+
+    c.app.borrow_mut().ws.select_operation(0, 0);
+    refresh(ui, c, true);
+    step.invoke_open(3);
+    step.set_index(1);
+    step.invoke_changed();
+    assert_eq!(c.app.borrow().ws.projects[0].requests.len(), 1);
+    step.invoke_confirm();
+    assert!(c.app.borrow().ws.projects[0].requests.is_empty());
+    assert!(c.app.borrow().ws.operation().is_none());
+    assert_eq!(ui.get_selected_kind(), 0);
+
+    // From scratch: the menu adds the contract, then opens Design, which must survive the refresh.
+    c.app.borrow_mut().ws = Workspace::new(vec![Project::new("Empty")]);
+    c.app.borrow_mut().ws.select_project(0);
+    refresh(ui, c, true);
+    ui.invoke_add_contract();
+    ui.global::<ContractState>().invoke_open(1);
+    assert!(ui.get_has_contract());
+    assert_eq!(ui.global::<ContractState>().get_view(), 1);
+    assert_eq!(ui.get_openapi_api_title(), "Empty");
+    assert!(is_web_url("HTTPS://a.test") && !is_web_url("file:///etc/passwd") && !is_web_url("mailto:a@b.test"));
 }
 
 fn save_recovery(ui: &Main, c: &Ctx) {
