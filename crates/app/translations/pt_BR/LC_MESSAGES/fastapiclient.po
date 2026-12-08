@@ -8,6 +8,10 @@ msgid "Format"
 msgstr "Formatar"
 
 msgctxt "Main"
+msgid "Fill from contract"
+msgstr "Preencher pelo contrato"
+
+msgctxt "Main"
 msgid "OK"
 msgstr "OK"
 

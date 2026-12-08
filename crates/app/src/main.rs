@@ -401,6 +401,7 @@ fn main() {
                 ui.set_transfer_detail("Sample API".into());
             }
         }
+        Ok("fill-body") => ui.set_tab(2),
         Ok(p) => ui.set_tab(p.parse().unwrap_or(0)),
         Err(_) => {}
     }
@@ -495,30 +496,53 @@ fn flush(ui: &Main, c: &Ctx) {
         .current()
         .is_some_and(|node| editor::store(ui, &c.tables, &c.methods, node));
     if changed && let Some(sel) = selected {
-        let keys = request_keys_in_scope(&app, sel);
-        remove_response_context(&mut c.send_state.lock().unwrap(), &keys);
-        c.generation.fetch_add(1, Ordering::SeqCst);
-        c.dialogs.cancel();
-        if matches!(ui.get_prompt_kind(), 8 | 9) {
-            ui.set_prompt_open(false);
-        }
-        if let Some(project) = app.ws.projects.get(sel.project) {
-            bump_project_cache_epoch(c, &project.id);
-            c.responses.remove_project(&project.id);
-        }
-    }
-    if changed
-        && app.persist
-        && let Some(sel) = selected
-    {
-        let id = app.ws.projects[sel.project].id.clone();
-        app.dirty.insert(id);
+        node_changed(ui, c, &mut app, sel);
     }
     retry_saves(ui, &mut app, store::save);
     drop(app);
     if changed {
         render_request_view(ui, c);
     }
+}
+
+/// Everything an edit of the selected node makes stale, and the project marked for saving.
+fn node_changed(ui: &Main, c: &Ctx, app: &mut App, sel: Sel) {
+    let keys = request_keys_in_scope(app, sel);
+    remove_response_context(&mut c.send_state.lock().unwrap(), &keys);
+    c.generation.fetch_add(1, Ordering::SeqCst);
+    c.dialogs.cancel();
+    if matches!(ui.get_prompt_kind(), 8 | 9) {
+        ui.set_prompt_open(false);
+    }
+    if let Some(project) = app.ws.projects.get(sel.project) {
+        bump_project_cache_epoch(c, &project.id);
+        c.responses.remove_project(&project.id);
+        if app.persist {
+            app.dirty.insert(project.id.clone());
+        }
+    }
+}
+
+/// The Body tab's "Fill from contract". Unsaved editor text is stored first, so only an empty body is replaced.
+fn fill_body(ui: &Main, c: &Ctx) {
+    flush(ui, c);
+    {
+        let mut app = c.app.borrow_mut();
+        let Some(sel) = app.ws.sel else { return };
+        let Some(document) = app.ws.projects.get(sel.project).and_then(|p| p.openapi.clone()) else {
+            return;
+        };
+        let Some(Node::Request(request)) = app.ws.current() else {
+            return;
+        };
+        if !openapi::fill_body(&document, request) {
+            return;
+        }
+        node_changed(ui, c, &mut app, sel);
+        retry_saves(ui, &mut app, store::save);
+    }
+    refresh(ui, c, true);
+    ui.set_tab(2);
 }
 
 fn request_key(app: &App, sel: Sel) -> Option<RequestKey> {
@@ -740,7 +764,7 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
     };
     ui.set_openapi_api_title(info("/info/title").into());
     ui.set_openapi_api_version(info("/info/version").into());
-    let bound = app.ws.sel.zip(selected_project).is_some_and(|(sel, project)| {
+    let bound = app.ws.sel.zip(selected_project).and_then(|(sel, project)| {
         let requests = match sel.folder {
             Some(folder) => project.folders.get(folder).map(|f| &f.requests),
             None => Some(&project.requests),
@@ -749,9 +773,10 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
         request
             .and_then(|r| r.openapi_operation.as_deref())
             .zip(openapi)
-            .is_some_and(|(pointer, doc)| doc.pointer(pointer).is_some())
+            .and_then(|(pointer, doc)| Some((doc, doc.pointer(pointer)?)))
     });
-    ui.set_openapi_bound_request(bound);
+    ui.set_openapi_bound_request(bound.is_some());
+    ui.set_contract_body_sample(bound.is_some_and(|(doc, operation)| openapi::body_sample(doc, operation).is_some()));
     if reload {
         ui.set_delete_error("".into());
         // Whatever was opened starts on its first tab: Params for a request, Auth for a folder or project (the
@@ -1193,6 +1218,10 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             }
             refresh(&ui, &c, true);
         }
+    });
+    ui.on_fill_body({
+        let (weak, c) = (ui.as_weak(), c.clone());
+        move || fill_body(&weak.unwrap(), &c)
     });
     ui.on_add_contract({
         let (weak, c) = (ui.as_weak(), c.clone());

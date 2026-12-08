@@ -52,6 +52,7 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
     contract_drafts(&ui, &c);
     case_values(&ui, &c);
     contract_steps(&ui, &c);
+    contract_body(&ui, &c);
     save_recovery(&ui, &c);
     deletion_failures(&ui, &c);
     failed_manual_refresh(&ui, &c, events);
@@ -722,6 +723,28 @@ fn case_values(ui: &Main, c: &Ctx) {
     c.app.borrow_mut().ws.select_project(1);
     refresh(ui, c, true);
     assert_eq!(ui.get_case_state(), -1);
+}
+
+/// "Fill from contract" fills only an empty body.
+fn contract_body(ui: &Main, c: &Ctx) {
+    let source = r#"{"openapi":"3.1.0","info":{"title":"B","version":"1"},"servers":[{"url":"https://e.test"}],"paths":{"/a":{"post":{"requestBody":{"content":{"application/json":{"example":{"n":1}}}}}}}}"#;
+    let mut project = openapi::import(source).unwrap().0;
+    project.requests[0].body = Body::None;
+    c.app.borrow_mut().ws = Workspace::new(vec![project]);
+    c.app.borrow_mut().ws.select(Sel {
+        project: 0,
+        folder: None,
+        request: Some(0),
+    });
+    refresh(ui, c, true);
+    assert!(ui.get_contract_body_sample());
+    ui.invoke_fill_body();
+    assert_eq!(ui.get_body_type(), 3);
+    assert!(ui.get_body_text().contains("\"n\": 1"));
+    // Typed text is never replaced.
+    ui.set_body_text("mine".into());
+    ui.invoke_fill_body();
+    assert_eq!(ui.get_body_text(), "mine");
 }
 
 /// Nothing changes until the review is confirmed; the editor's unsaved text is what moves.

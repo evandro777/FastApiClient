@@ -344,6 +344,9 @@ export component Main inherits Window {
     in property <string> openapi-api-version;
     in property <string> openapi-api-title;
     in property <bool> openapi-bound-request: false;
+    // The bound case's operation has a body to start from.
+    in property <bool> contract-body-sample;
+    callback fill-body();
     // -1 not a bound case, 0 ready, 1 needs values, 2 cannot send
     in property <int> case-state: -1;
     in property <string> case-reasons;
@@ -978,6 +981,10 @@ export component Main inherits Window {
                                     width: 220px;
                                     model: [@tr("No body"), @tr("Form data"), @tr("Form URL encoded"), @tr("JSON"), @tr("XML"), @tr("File")];
                                     current-index <=> root.body-type;
+                                }
+                                if root.body-type == 0 && root.openapi-bound-request && root.contract-body-sample: Button {
+                                    text: @tr("Fill from contract");
+                                    clicked => { root.fill-body(); }
                                 }
                             }
                             if root.body-type == 0: Text {

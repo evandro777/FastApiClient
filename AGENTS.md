@@ -85,7 +85,8 @@ System deps: `libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev
 - `core/bind.rs` is the one way between loose requests and the contract (attach, promote, delete operation; `new_contract` starts an empty one). Never copy a value, credential, example or server into the contract. The review dialog (`step.slint`, `step_view.rs`) runs the change on a clone, so it cannot disagree with Confirm. Confirm invalidates the project's responses like a delete, since positions move. Snapshot pages: `unbound`, `attach`, `promote`, `delete-operation`.
 - The contract validator cannot read integers beyond 64 bits: `contract::modest` rounds them in the copy it validates only.
 - Descriptions are Markdown from an untrusted contract: `openapi_html::markdown` escapes raw HTML, drops images and filters link schemes. The app uses Slint `StyledText`, which rejects headings, tables and images, so those show as source; `on_open_link` opens only http(s).
-- `PLAN_OPENAPI_UX.md` remaining: forms for request bodies and security filled from the contract, tailored Design forms.
+- `openapi::body_sample` is contract text going into a template field: no `{{`, within `AUTO_TEXT_LIMIT`, and its schema walk is bounded by a budget, not only depth. `case()` stays body-free (Apply and attach build it for comparison); `import`, `add_case` and the Body tab call `fill_body`. Server defaults with braces are not substituted, a server URL holding `{{` is dropped and a route holding it blocks Send. Snapshot page: `fill-body`.
+- `PLAN_OPENAPI_UX.md` remaining: form-data and URL-encoded bodies and security filled from the contract, tailored Design forms.
 - Never pipe `scripts/ui-snapshot.sh` into `head`/`grep -m`: a killed script leaves Xvfb `:99` and the app running, and later snapshots capture that stale window.
 
 ## Translations

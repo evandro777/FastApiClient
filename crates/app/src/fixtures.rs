@@ -3,6 +3,7 @@
 //! `FASTAPICLIENT_SELECT=project|folder|other` opens a project, a folder or the second project instead of a request.
 use fastapiclient_core::{
     model::{Auth, Basic, Body, Environment, Folder, KeyValue, Project, Request},
+    openapi,
     workspace::{Sel, Workspace},
 };
 
@@ -240,7 +241,7 @@ pub fn workspace(mode: usize) -> Workspace {
         "docs-draft",
     ];
     let step_page = ["unbound", "attach", "promote", "delete-operation"];
-    if ["openapi-project", "openapi-docs", "try"].contains(&page.as_str())
+    if ["openapi-project", "openapi-docs", "try", "fill-body"].contains(&page.as_str())
         || contract_page.contains(&page.as_str())
         || step_page.contains(&page.as_str())
     {
@@ -330,6 +331,31 @@ pub fn workspace(mode: usize) -> Workspace {
         }
         if page == "delete-operation" {
             ws.select_operation(0, 0);
+            return ws;
+        }
+        // The Body tab of a case. Empty and single: the button offering the sample. Many: the sample filled in.
+        if page == "fill-body" {
+            let document = project.openapi.as_mut().unwrap();
+            document["paths"]["/pets/{petId}"]["get"]["requestBody"] = serde_json::json!({"content": {"application/json": {
+                "schema": {"type": "object", "properties": {"name": {"type": "string"}, "age": {"type": "integer"},
+                    "tags": {"type": "array", "items": {"type": "string"}}}}}}});
+            let document = document.clone();
+            let mut case = Request {
+                name: "Get pet".into(),
+                url: "https://api.example.test/v1/pets/{{petId}}".into(),
+                openapi_operation: Some("/paths/~1pets~1{petId}/get".into()),
+                openapi_path_parameters: vec!["petId".into()],
+                ..Request::default()
+            };
+            if mode == 2 {
+                openapi::fill_body(&document, &mut case);
+            }
+            project.requests = vec![case];
+            ws.select(Sel {
+                project: 0,
+                folder: None,
+                request: Some(0),
+            });
             return ws;
         }
         // The Try states. Empty: values missing. Single: ready. Many: several reasons and path parameters.

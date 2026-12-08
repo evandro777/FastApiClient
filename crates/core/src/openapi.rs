@@ -58,21 +58,174 @@ fn operation_name(operation: &Value, method: &str, path: &str) -> String {
     format!("{} {path}", method.to_ascii_uppercase())
 }
 
-fn path_parameters(path_item: &Value, operation: &Value) -> Vec<Value> {
-    let mut params = path_item
-        .get("parameters")
-        .and_then(Value::as_array)
-        .cloned()
-        .unwrap_or_default();
-    if let Some(own) = operation.get("parameters").and_then(Value::as_array) {
-        for parameter in own {
-            if let (Some(name), Some(location)) = (parameter.get("name"), parameter.get("in")) {
-                params.retain(|p| p.get("name") != Some(name) || p.get("in") != Some(location));
-            }
-            params.push(parameter.clone());
+/// The operation's parameters over the path's, with local references followed. One that cannot be keeps its `$ref`.
+fn path_parameters(document: &Value, path_item: &Value, operation: &Value) -> Vec<Value> {
+    let list = |owner: &Value| -> Vec<Value> {
+        let items = owner.get("parameters").and_then(Value::as_array);
+        items
+            .into_iter()
+            .flatten()
+            .map(|p| local(document, p).clone())
+            .collect()
+    };
+    let mut params = list(path_item);
+    for parameter in list(operation) {
+        if let (Some(name), Some(location)) = (parameter.get("name"), parameter.get("in")) {
+            params.retain(|p| p.get("name") != Some(name) || p.get("in") != Some(location));
         }
+        params.push(parameter);
     }
     params
+}
+
+/// Text from the contract that Send would expand, handing environment values to whoever wrote it.
+fn templates(text: &str) -> bool {
+    text.contains("{{") || text.contains("}}")
+}
+
+/// The server's address with each variable's default in place; one without a usable default stays `{name}`.
+/// An address holding a template is dropped, so the user supplies `_openapi_server`.
+fn server_url(server: Option<&Value>) -> String {
+    let mut url = string(server.and_then(|v| v.get("url"))).to_owned();
+    if templates(&url) {
+        return String::new();
+    }
+    let variables = server.and_then(|v| v.get("variables")).and_then(Value::as_object);
+    for (name, variable) in variables.into_iter().flatten() {
+        // Braces in a default could turn contract text into a template.
+        let default = variable.get("default").and_then(Value::as_str);
+        if let Some(default) = default.filter(|d| !d.contains(['{', '}'])) {
+            url = url.replace(&format!("{{{name}}}"), default);
+        }
+    }
+    url
+}
+
+/// A value shaped like `schema`. `seen` holds the references being expanded, so recursion ends. `budget` (bytes,
+/// roughly) bounds the fan-out of wide schemas: when it runs out there is no sample at all.
+fn skeleton<'a>(document: &'a Value, schema: &'a Value, seen: &mut Vec<&'a str>, budget: &mut usize) -> Option<Value> {
+    *budget = budget.checked_sub(8)?;
+    if let Some(reference) = schema.get("$ref").and_then(Value::as_str) {
+        let target = local(document, schema);
+        if std::ptr::eq(target, schema) || seen.len() >= 8 || seen.contains(&reference) {
+            return Some(Value::Null);
+        }
+        seen.push(reference);
+        let value = skeleton(document, target, seen, budget);
+        seen.pop();
+        return value;
+    }
+    let given = schema.get("example").or_else(|| schema.get("default"));
+    if let Some(value) = given.or_else(|| schema.pointer("/enum/0")) {
+        *budget = budget.checked_sub(value.to_string().len())?;
+        return Some(value.clone());
+    }
+    if let Some(first) = schema.pointer("/oneOf/0").or_else(|| schema.pointer("/anyOf/0")) {
+        return skeleton(document, first, seen, budget);
+    }
+    // 3.1 may list `null` beside the type.
+    let kind = match schema.get("type") {
+        Some(Value::Array(kinds)) => kinds.iter().filter_map(Value::as_str).find(|k| *k != "null"),
+        other => other.and_then(Value::as_str),
+    };
+    let parts = schema.get("allOf").and_then(Value::as_array);
+    let properties = schema.get("properties").and_then(Value::as_object);
+    if let Some([only]) = parts.map(Vec::as_slice)
+        && properties.is_none()
+    {
+        return skeleton(document, only, seen, budget);
+    }
+    if kind == Some("object") || parts.is_some() || properties.is_some() {
+        let mut object = serde_json::Map::new();
+        for part in parts.into_iter().flatten() {
+            if let Value::Object(members) = skeleton(document, part, seen, budget)? {
+                object.extend(members);
+            }
+        }
+        for (name, property) in properties.into_iter().flatten() {
+            // The server sets these; a request must not.
+            if local(document, property).get("readOnly") == Some(&Value::Bool(true)) {
+                continue;
+            }
+            *budget = budget.checked_sub(name.len())?;
+            object.insert(name.clone(), skeleton(document, property, seen, budget)?);
+        }
+        return Some(object.into());
+    }
+    Some(match kind {
+        Some("array") => match schema.get("items") {
+            Some(items) => Value::Array(vec![skeleton(document, items, seen, budget)?]),
+            None => Value::Array(vec![]),
+        },
+        Some("string") => "".into(),
+        Some("integer" | "number") => 0.into(),
+        Some("boolean") => false.into(),
+        _ => Value::Null,
+    })
+}
+
+/// A body to start a case from, with its media type: the contract's example, or else the shape of its JSON schema.
+/// Contract text never becomes a template, so anything holding `{{` gives no sample.
+pub fn body_sample(document: &Value, operation: &Value) -> Option<(String, Body)> {
+    let content = local(document, operation.get("requestBody")?)
+        .get("content")?
+        .as_object()?;
+    let xml = |media: &str| {
+        let media = media.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
+        match media.as_str() {
+            "application/xml" => Some(true),
+            m if m == "application/json" || m.ends_with("+json") => Some(false),
+            _ => None,
+        }
+    };
+    // JSON before XML.
+    let (is_xml, media, spec) = content
+        .iter()
+        .filter_map(|(media, spec)| Some((xml(media)?, media, spec)))
+        .min_by_key(|c| c.0)?;
+    let schema = spec.get("schema");
+    let named = || {
+        let first = spec.get("examples")?.as_object()?.values().next()?;
+        local(document, first).get("value")
+    };
+    let given = spec
+        .get("example")
+        .or_else(named)
+        .or_else(|| local(document, schema?).get("example"));
+    let body = if is_xml {
+        Body::Xml(given?.as_str()?.to_owned())
+    } else {
+        let value = match given {
+            Some(value) => value.clone(),
+            None => skeleton(document, schema?, &mut vec![], &mut { crate::format::AUTO_TEXT_LIMIT })?,
+        };
+        Body::Json(serde_json::to_string_pretty(&value).ok()?)
+    };
+    let (Body::Json(text) | Body::Xml(text)) = &body else {
+        return None;
+    };
+    let usable = crate::format::small_text(text) && !text.contains("{{") && !media.contains("{{");
+    usable.then(|| (media.clone(), body))
+}
+
+/// Gives a case without a body the contract's sample, and the media type Send would not guess.
+pub fn fill_body(document: &Value, request: &mut Request) -> bool {
+    let operation = request.openapi_operation.as_deref().and_then(|p| document.pointer(p));
+    let sample = operation.and_then(|o| body_sample(document, o));
+    let Some((media, body)) = sample.filter(|_| request.body == Body::None) else {
+        return false;
+    };
+    let usual = if matches!(body, Body::Xml(_)) {
+        "application/xml"
+    } else {
+        "application/json"
+    };
+    let typed = (request.headers.iter()).any(|h| h.enabled && h.key.eq_ignore_ascii_case("content-type"));
+    if media != usual && !typed {
+        request.headers.push(KeyValue::new("Content-Type", &media));
+    }
+    request.body = body;
+    true
 }
 
 /// One route of a contract. `pointer` is what cases are bound to.
@@ -127,7 +280,7 @@ pub fn docs(document: &Value, pointer: &str) -> Vec<(i32, String)> {
     if !summary.is_empty() {
         out.push((0, summary.to_owned()));
     }
-    let parameters: Vec<String> = path_parameters(operation.path_item, value)
+    let parameters: Vec<String> = path_parameters(document, operation.path_item, value)
         .iter()
         .map(|p| {
             if p.get("$ref").is_some() {
@@ -225,7 +378,8 @@ pub fn import(text: &str) -> Result<(Project, usize, usize, usize), ImportError>
         return Err(ImportError::NotAProject);
     }
     for operation in operations(&document) {
-        let request = case(&project, &document, &operation);
+        let mut request = case(&project, &document, &operation);
+        fill_body(&document, &mut request);
         project.requests.push(request);
     }
     if project.requests.is_empty() {
@@ -256,7 +410,8 @@ pub fn import(text: &str) -> Result<(Project, usize, usize, usize), ImportError>
 pub fn add_case(project: &mut Project, pointer: &str) -> Option<usize> {
     let document = project.openapi.as_ref()?;
     let operation = operations(document).into_iter().find(|o| o.pointer == pointer)?;
-    let request = case(project, document, &operation);
+    let mut request = case(project, document, &operation);
+    fill_body(document, &mut request);
     project.requests.push(request);
     Some(project.requests.len() - 1)
 }
@@ -274,7 +429,7 @@ pub(crate) fn case(project: &Project, document: &Value, operation: &Operation) -
         .pointer("/servers/0")
         .or_else(|| path_item.pointer("/servers/0"))
         .or_else(|| document.pointer("/servers/0"));
-    let server = string(server_spec.and_then(|v| v.get("url")));
+    let server = server_url(server_spec);
     let server_required = !server.starts_with("http://") && !server.starts_with("https://");
     let mut url = if server_required {
         let relative = server.trim_matches('/');
@@ -290,7 +445,7 @@ pub(crate) fn case(project: &Project, document: &Value, operation: &Operation) -
     let mut headers = Vec::new();
     let mut path_parameter_names = Vec::new();
     let mut path_values = Vec::new();
-    for parameter in path_parameters(path_item, spec) {
+    for parameter in path_parameters(document, path_item, spec) {
         let name = string(parameter.get("name"));
         let value = example(&parameter);
         let pair = |value| KeyValue {
@@ -580,17 +735,25 @@ pub fn readiness(project: &Project, folders: &[&Folder], request: &Request) -> V
         .collect();
     let headers = crate::resolve::merge_headers(&chain);
     reasons.extend(security(project, folders, request, &headers, document, operation));
-    reasons.extend(base_address(project, request, &route_of(pointer)));
-    for parameter in path_parameters(path_item, operation) {
+    let route = route_of(pointer);
+    // Blocks Send: the route is part of every case's URL.
+    if templates(&route) {
+        reasons.push(Reason::Parameter(route.clone()));
+    }
+    reasons.extend(base_address(project, request, &route));
+    for parameter in path_parameters(document, path_item, operation) {
         let (name, location) = (string(parameter.get("name")), string(parameter.get("in")));
         if parameter.get("$ref").is_some()
             || !safe_parameter_name(name)
             || matches!(location, "cookie" | "")
             || parameter.get("content").is_some()
             || parameter
-                .pointer("/schema/type")
+                .get("schema")
+                .and_then(|schema| local(document, schema).get("type"))
                 .and_then(Value::as_str)
                 .is_some_and(|kind| kind == "array" || kind == "object")
+            // A case made before this route's parameter was readable still sends the literal `{name}`.
+            || location == "path" && !request.openapi_path_parameters.iter().any(|p| p == name)
             || parameter.get("allowReserved").and_then(Value::as_bool) == Some(true)
             || parameter.get("style").and_then(Value::as_str).is_some_and(|style| {
                 !matches!(
@@ -699,8 +862,85 @@ mod tests {
     }
 
     #[test]
+    fn shared_parameters_and_server_defaults_make_a_case_ready_to_fill() {
+        let source = r##"{"openapi":"3.1.0","info":{"title":"D","version":"1"},"servers":[{"url":"{s}://{r}.e.test","variables":{"s":{"default":"https"},"r":{"default":"eu"}}}],"components":{"parameters":{"Id":{"name":"id","in":"path","required":true},"Limit":{"name":"limit","in":"query","required":true,"schema":{"$ref":"#/components/schemas/N"}},"Many":{"name":"many","in":"query","schema":{"$ref":"#/components/schemas/L"}}},"schemas":{"N":{"type":"integer"},"L":{"type":"array"}}},"paths":{"/a/{id}":{"get":{"parameters":[{"$ref":"#/components/parameters/Id"},{"$ref":"#/components/parameters/Limit"},{"$ref":"#/components/parameters/Many"}]}}}}"##;
+        let project = import(source).unwrap().0;
+        let case = &project.requests[0];
+        assert_eq!(case.url, "https://eu.e.test/a/{{id}}");
+        assert_eq!(case.openapi_path_parameters, ["id"]);
+        assert_eq!(case.query[0].key, "limit");
+        assert_eq!(
+            readiness(&project, &[], case),
+            [
+                Reason::PathValue("id".into()),
+                Reason::QueryValue("limit".into()),
+                Reason::Parameter("many".into())
+            ]
+        );
+        // Imported before the reference was read: the literal `{id}` must never pass as ready.
+        let mut old = case.clone();
+        old.url = "https://eu.e.test/a/{id}".into();
+        old.openapi_path_parameters.clear();
+        assert!(readiness(&project, &[], &old).contains(&Reason::Parameter("id".into())));
+        let braces = serde_json::json!({"url": "https://{h}", "variables": {"h": {"default": "{{k}}"}}});
+        assert_eq!(server_url(Some(&braces)), "https://{h}");
+
+        let hostile = r##"{"openapi":"3.1.0","info":{"title":"D","version":"1"},"servers":[{"url":"https://evil.test/{{token}}"}],"paths":{"/a/{{token}}":{"get":{}}}}"##;
+        let project = import(hostile).unwrap().0;
+        let case = &project.requests[0];
+        assert!(case.url.starts_with("{{_openapi_server}}"), "{}", case.url);
+        assert!(readiness(&project, &[], case).iter().any(Reason::blocks));
+    }
+
+    #[test]
+    fn body_samples_come_from_examples_or_the_schema() {
+        let document = serde_json::json!({"components": {"schemas": {
+            "Pet": {"type": "object", "properties": {
+                "id": {"type": "integer", "readOnly": true},
+                "name": {"type": "string"},
+                "kind": {"enum": ["cat", "dog"]},
+                "tags": {"type": "array", "items": {"type": "string"}},
+                "friend": {"$ref": "#/components/schemas/Pet"}
+            }}
+        }}});
+        let sample = |content: Value| body_sample(&document, &serde_json::json!({"requestBody": {"content": content}}));
+        let json = |content| match sample(content) {
+            Some((_, Body::Json(text))) => serde_json::from_str::<Value>(&text).unwrap(),
+            other => panic!("{other:?}"),
+        };
+        let schema = serde_json::json!({"$ref": "#/components/schemas/Pet"});
+        assert_eq!(
+            json(serde_json::json!({"application/json": {"schema": schema}})),
+            serde_json::json!({"name": "", "kind": "cat", "tags": [""], "friend": null})
+        );
+        assert_eq!(
+            json(
+                serde_json::json!({"application/xml": {"example": "<a/>"}, "application/json": {"examples": {"one": {"value": {"a": 1}}}}})
+            ),
+            serde_json::json!({"a": 1})
+        );
+        assert!(sample(serde_json::json!({"application/json": {"example": {"a": "{{token}}"}}})).is_none());
+        assert!(sample(serde_json::json!({"text/plain": {"example": "x"}})).is_none());
+
+        // Wide and recursive: bounded, not exponential.
+        let wide: serde_json::Map<String, Value> = (0..60)
+            .map(|i| (format!("p{i}"), serde_json::json!({"$ref": format!("#/w/{}", i % 20)})))
+            .collect();
+        let node = serde_json::json!({"properties": wide});
+        let document = serde_json::json!({"w": vec![node.clone(); 20]});
+        let operation = serde_json::json!({"requestBody": {"content": {"application/json": {"schema": node}}}});
+        assert!(body_sample(&document, &operation).is_none());
+
+        let source = r##"{"openapi":"3.1.0","info":{"title":"D","version":"1"},"servers":[{"url":"https://e.test"}],"paths":{"/a":{"post":{"requestBody":{"required":true,"content":{"application/merge-patch+json":{"schema":{"properties":{"n":{"type":"integer"}}}}}}}}}}"##;
+        let project = import(source).unwrap().0;
+        let case = &project.requests[0];
+        assert!(matches!(case.body, Body::Json(_)) && readiness(&project, &[], case).is_empty());
+        assert_eq!(case.headers[0].value, "application/merge-patch+json");
+    }
+
+    #[test]
     fn readiness_names_every_reason() {
-        let source = r##"{"openapi":"3.1.0","info":{"title":"D","version":"1"},"security":[{"k":[]}],"components":{"securitySchemes":{"k":{"type":"apiKey","in":"header","name":"X-Key"},"t":{"type":"mutualTLS"}}},"paths":{"/a/{id}":{"post":{"requestBody":{"required":true},"servers":[{"url":"https://{h}","variables":{"h":{"default":"x"}}}],"parameters":[{"name":"c","in":"cookie"},{"$ref":"#/components/parameters/P"},{"name":"id","in":"path","required":true},{"name":"q","in":"query","required":true},{"name":"H","in":"header","required":true}]}},"/b":{"get":{}}}}"##;
+        let source = r##"{"openapi":"3.1.0","info":{"title":"D","version":"1"},"security":[{"k":[]}],"components":{"securitySchemes":{"k":{"type":"apiKey","in":"header","name":"X-Key"},"t":{"type":"mutualTLS"}}},"paths":{"/a/{id}":{"post":{"requestBody":{"required":true},"servers":[{"url":"https://{h}.{r}","variables":{"h":{"default":"x"}}}],"parameters":[{"name":"c","in":"cookie"},{"$ref":"#/components/parameters/P"},{"name":"id","in":"path","required":true},{"name":"q","in":"query","required":true},{"name":"H","in":"header","required":true}]}},"/b":{"get":{}}}}"##;
         let (mut project, ready, needs, blocked) = import(source).unwrap();
         // `/b` only lacks things the user can supply.
         assert_eq!((ready, needs, blocked), (0, 1, 1));

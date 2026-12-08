@@ -8,6 +8,7 @@ LANGS = ["pt_BR"]
 # (context, msgid, [translation per LANGS])
 T = [
     ("Main", "Format", ["Formatar"]),
+    ("Main", "Fill from contract", ["Preencher pelo contrato"]),
     ("Main", "OK", ["OK"]),
     ("Sidebar", "Filter requests", ["Filtrar requisições"]),
     ("Sidebar", "No matching requests", ["Nenhuma requisição encontrada"]),
