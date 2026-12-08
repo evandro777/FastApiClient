@@ -23,6 +23,7 @@ PAGES[folder-menu]=folder-menu
 PAGES[save-error]=save-error
 PAGES[load-error]=load-error
 PAGES[app-error]=app-error
+PAGES[delete-confirm]=delete-confirm
 PAGES[send-stopped]=send-stopped
 PAGES[needs-input]=needs-input
 PAGES[import-auth]=import-auth

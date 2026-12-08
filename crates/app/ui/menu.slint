@@ -1,6 +1,19 @@
 import { Button, ComboBox, Palette, Switch, VerticalBox } from "std-widgets.slint";
 import { Family } from "family.slint";
 import { PrefRow } from "about.slint";
+import { DangerButton } from "controls.slint";
+
+// A lone "Close": not `primary`, and framed like the About card's, or it is lost on the card in light.
+export component FramedButton inherits Rectangle {
+    in property <string> text;
+    callback clicked();
+    border-width: 1px;
+    border-color: Family.hairline;
+    border-radius: Family.control-radius;
+    HorizontalLayout {
+        Button { text: root.text; clicked => { root.clicked(); } }
+    }
+}
 
 // An in-window dialog (like About, not a second window): a dimmed overlay with a card that holds a title, the
 // buttons given as children, and Close. Escape or a click outside closes it. With `has-about` the footer also has an
@@ -44,7 +57,7 @@ component MenuCard inherits Rectangle {
                     spacing: Family.gap-m;
                     if root.has-about: Button { text: @tr("About"); clicked => { root.about(); } }
                     Rectangle { horizontal-stretch: 1; }
-                    Button { text: @tr("Close"); primary: true; clicked => { root.dismiss(); } }
+                    FramedButton { text: @tr("Close"); clicked => { root.dismiss(); } }
                 }
             }
         }
@@ -126,10 +139,12 @@ export component ManageMenu inherits MenuCard {
     title: @tr("Manage");
     Button { text: @tr("New project"); clicked => { root.new-project(); } }
     Button { text: @tr("Rename project"); enabled: root.has-project; clicked => { root.rename-project(); } }
-    Button { text: @tr("Delete project"); enabled: root.has-project; clicked => { root.delete-project(); } }
     Button { text: @tr("Export"); enabled: root.has-project; clicked => { root.export(); } }
     Button { text: @tr("Import"); clicked => { root.import(); } }
     Button { text: @tr("Project details"); enabled: root.has-project; clicked => { root.global-config(); } }
     if root.can-add-to-contract: Button { text: @tr("Add request to a contract…"); clicked => { root.add-to-contract(); } }
     if root.can-add-contract: Button { text: @tr("Add OpenAPI contract"); clicked => { root.add-contract(); } }
+    // The destructive one is last and apart from the rest.
+    Rectangle { height: 1px; background: Family.hairline; }
+    DangerButton { text: @tr("Delete project"); enabled: root.has-project; clicked => { root.delete-project(); } }
 }

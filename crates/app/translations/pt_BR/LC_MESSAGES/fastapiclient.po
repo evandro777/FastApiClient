@@ -3,6 +3,54 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Language: pt_BR\n"
 
+msgctxt "ErrorBanner"
+msgid "Dismiss"
+msgstr "Dispensar"
+
+msgctxt "Reasons"
+msgid "Show all"
+msgstr "Ver tudo"
+
+msgctxt "Tr"
+msgid "{} MB"
+msgstr "{} MB"
+
+msgctxt "Main"
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgctxt "Main"
+msgid "Source (draft)"
+msgstr "Fonte (rascunho)"
+
+msgctxt "Main"
+msgid "Create a project to start."
+msgstr "Crie um projeto para começar."
+
+msgctxt "Main"
+msgid "Import"
+msgstr "Importar"
+
+msgctxt "Main"
+msgid "Edit environments…"
+msgstr "Editar ambientes…"
+
+msgctxt "EnvEditor"
+msgid "Each environment is a JSON object. Use its keys in URLs, headers, params and bodies, like {}."
+msgstr "Cada ambiente é um objeto JSON. Use suas chaves em URLs, cabeçalhos, parâmetros e corpos, como {}."
+
+msgctxt "Sidebar"
+msgid "No projects yet."
+msgstr "Nenhum projeto ainda."
+
+msgctxt "Transfer"
+msgid "Folder"
+msgstr "Pasta"
+
+msgctxt "Transfer"
+msgid "File"
+msgstr "Arquivo"
+
 msgctxt "Main"
 msgid "Format"
 msgstr "Formatar"
@@ -276,12 +324,12 @@ msgid "After this the case is ready to send."
 msgstr "Depois disso o caso estará pronto para envio."
 
 msgctxt "Tr"
-msgid "After this the case needs values. {}"
-msgstr "Depois disso o caso precisará de valores. {}"
+msgid "After this the case needs values.\n{}"
+msgstr "Depois disso o caso precisará de valores.\n{}"
 
 msgctxt "Tr"
-msgid "After this the case CANNOT be sent. {}"
-msgstr "Depois disso o caso NÃO poderá ser enviado. {}"
+msgid "After this the case CANNOT be sent.\n{}"
+msgstr "Depois disso o caso NÃO poderá ser enviado.\n{}"
 
 msgctxt "Tr"
 msgid "It has no cases."
@@ -796,10 +844,6 @@ msgid "Close"
 msgstr "Fechar"
 
 msgctxt "Main"
-msgid "Cancel request"
-msgstr "Cancelar requisição"
-
-msgctxt "Main"
 msgid "Send a file?"
 msgstr "Enviar um arquivo?"
 
@@ -984,10 +1028,6 @@ msgid "OAuth 2.0 settings cannot be edited yet; what is stored is kept as it is.
 msgstr "As configurações de OAuth 2.0 ainda não podem ser editadas; o que está salvo é mantido como está."
 
 msgctxt "Main"
-msgid "Create a project: open Manage and choose New project, then add a request."
-msgstr "Crie um projeto: abra Gerenciar, escolha Novo projeto e depois adicione uma requisição."
-
-msgctxt "Main"
 msgid "Rename project"
 msgstr "Renomear projeto"
 
@@ -1030,10 +1070,6 @@ msgstr "Criar"
 msgctxt "EnvEditor"
 msgid "Environments"
 msgstr "Ambientes"
-
-msgctxt "EnvEditor"
-msgid "Each environment is a JSON object. Use its keys in URLs, headers, params and bodies, like"
-msgstr "Cada ambiente é um objeto JSON. Use suas chaves em URLs, cabeçalhos, parâmetros e corpos, como"
 
 msgctxt "EnvEditor"
 msgid "Add"
@@ -1342,10 +1378,6 @@ msgstr "Importar"
 msgctxt "ManageMenu"
 msgid "Global config"
 msgstr "Configuração global"
-
-msgctxt "Sidebar"
-msgid "No projects yet. Open Manage and choose New project."
-msgstr "Nenhum projeto ainda. Abra Gerenciar e escolha Novo projeto."
 
 msgctxt "Sidebar"
 msgid "Empty project. Add a folder or a request."

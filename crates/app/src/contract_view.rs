@@ -140,6 +140,24 @@ fn field(key: String, value: &Value, renamable: bool) -> FieldRow {
     }
 }
 
+/// A JSON pointer without its escapes. Only the contract's own keys: nothing here needs translating.
+fn breadcrumb(pointer: &str) -> String {
+    pointer
+        .split('/')
+        .skip(1)
+        .map(|key| key.replace("~1", "/").replace("~0", "~"))
+        .collect::<Vec<_>>()
+        .join(" › ")
+}
+
+#[cfg(test)]
+#[test]
+fn breadcrumb_unescapes_each_key() {
+    assert_eq!(breadcrumb("/paths/~1pets~1{id}/get"), "paths › /pets/{id} › get");
+    assert_eq!(breadcrumb("/a~01"), "a~1");
+    assert_eq!(breadcrumb(""), "");
+}
+
 /// Fills the Design view for the open node.
 fn show_node(ui: &Main, c: &Ctx) {
     let state = ui.global::<ContractState>();
@@ -150,6 +168,7 @@ fn show_node(ui: &Main, c: &Ctx) {
     }) else {
         return;
     };
+    state.set_breadcrumb(breadcrumb(&pointer).into());
     let node = document.as_ref().and_then(|d| d.pointer(&pointer));
     let operation = operation.filter(|o| document.as_ref().is_some_and(|d| d.pointer(o).is_some()));
     state.set_operation_pointer(operation.unwrap_or_default().into());

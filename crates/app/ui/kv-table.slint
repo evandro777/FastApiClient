@@ -31,7 +31,10 @@ component KeyValueLine inherits HorizontalLayout {
         if d.text != root.data.description { d.text = root.data.description; }
     }
 
-    c := CheckBox { checked: root.data.enabled; toggled => { root.emit(); } }
+    // The empty row has nothing to switch off or remove; only it names its fields, the captions do for the rest.
+    property <bool> blank: root.data.key == "" && root.data.value == "" && root.data.description == "";
+
+    c := CheckBox { visible: !root.blank; checked: root.data.enabled; toggled => { root.emit(); } }
     // VarLineEdit wraps LineEdit, not a bare TextInput: it follows the caret in a long value and has the Cut/Copy/Paste menu.
     // The description is never sent, so it gets no variable list.
     k := VarLineEdit {
@@ -39,7 +42,7 @@ component KeyValueLine inherits HorizontalLayout {
         horizontal-stretch: 2;
         preferred-width: 0px;
         text: root.data.key;
-        placeholder-text: @tr("Key");
+        placeholder-text: root.blank ? @tr("Key") : "";
         edited => { root.emit(); }
     }
     v := VarLineEdit {
@@ -47,21 +50,21 @@ component KeyValueLine inherits HorizontalLayout {
         horizontal-stretch: 3;
         preferred-width: 0px;
         text: root.data.value;
-        placeholder-text: @tr("Value");
+        placeholder-text: root.blank ? @tr("Value") : "";
         edited => { root.emit(); }
     }
     d := LineEdit {
         horizontal-stretch: 3;
         preferred-width: 0px;
         text: root.data.description;
-        placeholder-text: @tr("Description");
+        placeholder-text: root.blank ? @tr("Description") : "";
         edited => { root.emit(); }
     }
     // The blank row at the end is where the next entry goes; it is never removed, so it shows no button.
     Rectangle {
         width: 28px;
         CloseButton {
-            visible: root.data.key != "" || root.data.value != "" || root.data.description != "";
+            visible: !root.blank;
             y: (parent.height - self.height) / 2;
             label: @tr("Remove row");
             clicked => { root.removed(root.index); }

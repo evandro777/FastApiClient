@@ -172,9 +172,9 @@ try:
     state = saved()
     assert len(state["requests"]) == 2 and state["requests"][-1]["name"] == "New request"
     assert state["requests"][0]["url"] == "https://example.com/edited"
-    # Sidebar folder creation at project level: switch to Global config via Manage.
+    # Sidebar folder creation at project level: switch to Project details via Manage.
     click_manage()
-    click("Global")
+    click("details")
     open_create(True)
     keys("Return")
     state = saved()
@@ -203,7 +203,7 @@ try:
     keys("Escape")
     click("RenamedFolder", "3")
     click("Delete")
-    click_primary()
+    keys("Return")  # the confirmation's button is red, so `click_primary` would not find it
     assert not any(folder["name"] == "RenamedFolder" for folder in saved()["folders"])
     print("PASS: Enter/Create, trimmed names, project/top-level/nested placement, right-click targeting, Rename/F2/Delete", flush=True)
 finally:

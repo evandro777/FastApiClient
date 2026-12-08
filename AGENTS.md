@@ -43,6 +43,7 @@ System deps: `libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev
 
 ## Architecture decisions (inherited from FastMoji, measured there)
 
+- A `ScrollView` child without `x`/`y` is centred, which hides its first lines. To size a box around a wrapped `TextInput`, measure with a hidden `Text` of the same width.
 - **Software renderer only** (`winit` + `software`, forced in `main.rs` and in `Cargo.toml` features with `default-features = false`): ~27 MB RSS versus ~108 MB with the GL renderer.
 - No async runtime. Scans/work in threads, results handed to the UI thread with `slint::invoke_from_event_loop`.
 - Never hold a `RefCell` borrow while calling something that makes Slint re-read a model.
@@ -64,6 +65,8 @@ System deps: `libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev
 - Syntect's bundled JSON grammar marks keys with `meta.structure.dictionary.key.json`; match its nested `string` scope to override generic string coloring. Token roles are shared by both editors; the VS Code Dark+ / Light+ palette in `code-edit.slint` reacts to appearance changes without reparsing.
 
 - Errors the user must see never go only to stderr (a desktop launch has no terminal): `store::load_all` returns unreadable files (left in place, `load-error` banner) and invalid ones moved to `.bad` (`moved-files` banner); failed "Open in editor" and preference saves have banners too (`open-error`, `settings-error`); settings that cannot load safely open the small `StartupError` window. Snapshot pages: `load-error`, `app-error`, `startup-error`. A values-free export also blanks headers, query parameters and form fields whose name contains auth/cookie/token/secret/password/key (`exchange.rs`).
+- Confirmations that delete (prompt kinds 1, 4, 7 and the operation step) use `DangerButton`, so `check-creation.py` confirms with Return, not `click_primary`. Only the open, settings and docs error banners can be dismissed. Snapshot page: `delete-confirm`.
+- Cancel replaces Send in place, so it ignores clicks for 500 ms (a double click on Send must not cancel). A `ScrollView` whose content width is its `visible-width` cannot add a sibling conditionally on that content's height (binding loop): hide it with `visible` instead (`Reasons` in `main.slint`).
 - Dialogs (About) are in-window overlays (`component About` as the last child of `Main`), not second windows: closing Main always ends the app and `scripts/ui-snapshot.sh` can capture them (`FASTAPICLIENT_PAGE=about`). Its version comes from `CARGO_PKG_VERSION`, the Website button opens `CARGO_PKG_REPOSITORY` with `xdg-open`.
 
 - A file body (`Body::File`) is never imported (Insomnia or our own export, `without_file_bodies` in `exchange.rs`): a shared collection must not point Send at a local file. The Send worker confirms the resolved path and host before every upload, including dependencies, through `sending::Dialogs` (Prompt kind 8). Snapshot page: `sendfile`.
@@ -162,6 +165,6 @@ App id `io.github.evandro777.FastApiClient`; `flatpak/build.sh --devel` installs
 - Folders in the tree cannot be collapsed (so no chevrons).
 - Key/value table cells and checkboxes are std `LineEdit`/`CheckBox`, so they cannot be made borderless or recoloured; doing that means replacing `VarLineEdit`'s field with a custom one.
 - Find matches and text selection in the response panel use the accent colour (std `TextEdit` offers no property).
-- `family.slint` is v11 and `controls.slint` v9 here (selection tint, `Family.method-color`, `TabItem` count/dot, `GhostButton`): copy them back into FastHello and the other apps.
+- The family kit is v15. `controls.slint` still differs in FastClock and FastEdit: reconcile before copying it across.
 - The Flatpak asks for `--share=network` and `--filesystem=home` (typed paths); Flathub would likely want the second one dropped.
 

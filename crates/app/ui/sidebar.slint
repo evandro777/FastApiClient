@@ -1,7 +1,7 @@
 import { ComboBox, Palette, ScrollView } from "std-widgets.slint";
 import { Family } from "family.slint";
 import { CodeEditing } from "code-edit.slint";
-import { GhostButton, LabeledIconButton, MenuButton, SearchBox } from "controls.slint";
+import { GhostButton, Icon, LabeledIconButton, MenuButton, SearchBox } from "controls.slint";
 
 // One line of the project tree. `project`, `folder` and `request` are indexes (-1 = none) that identify the node.
 export struct TreeRow {
@@ -18,9 +18,10 @@ export struct TreeRow {
 
 component MethodBadge inherits Text {
     in property <string> method;
-    text: root.method;
-    // Wide enough for the longest method, OPTIONS, in bold.
-    width: 62px;
+    // The two long ones are shortened so the names start close to the method.
+    text: root.method == "DELETE" ? "DEL" : root.method == "OPTIONS" ? "OPT" : root.method;
+    accessible-label: root.method;
+    width: 44px;
     font-size: Family.caption;
     font-weight: Family.section-weight;
     overflow: elide;
@@ -31,6 +32,7 @@ component MethodBadge inherits Text {
 component MenuEntry inherits Rectangle {
     in property <string> label;
     in property <bool> selected: false;
+    in property <bool> danger: false;
     callback activated();
     height: 30px;
     border-radius: 3px;
@@ -41,7 +43,7 @@ component MenuEntry inherits Rectangle {
         Text {
             text: root.label;
             vertical-alignment: center;
-            color: Palette.foreground;
+            color: root.danger ? Family.danger : Palette.foreground;
         }
     }
     ta := TouchArea { clicked => { root.activated(); } }
@@ -156,17 +158,17 @@ export component Sidebar inherits Rectangle {
                         selected(v) => { root.project-activated(self.current-index); }
                     }
                     LabeledIconButton {
+                        glyph: @image-url("icons/sliders.svg");
+                        label: @tr("Project details");
+                        enabled: root.project-options.length > 0;
+                        clicked => { root.global-config(); }
+                    }
+                    LabeledIconButton {
                         glyph: @image-url("icons/more-horizontal.svg");
                         label: @tr("Manage");
                         clicked => { root.manage(); }
                     }
                 }
-            }
-            GhostButton {
-                width: parent.width - 4px;
-                text: @tr("Project details");
-                enabled: root.project-options.length > 0;
-                clicked => { root.global-config(); }
             }
             HorizontalLayout {
                 spacing: 4px;
@@ -178,7 +180,7 @@ export component Sidebar inherits Rectangle {
                     selected(v) => { root.env-activated(self.current-index); }
                 }
                 LabeledIconButton {
-                    glyph: @image-url("icons/more-horizontal.svg");
+                    glyph: @image-url("icons/braces.svg");
                     label: @tr("Environments");
                     enabled: root.has-selection;
                     clicked => { root.manage-envs(); }
@@ -203,11 +205,13 @@ export component Sidebar inherits Rectangle {
                 }
             }
             if root.rows.length == 0 && root.project-options.length == 0: Text {
-                text: @tr("No projects yet. Open Manage and choose New project.");
+                text: @tr("No projects yet.");
+                color: Family.muted;
                 wrap: word-wrap;
             }
             if root.rows.length == 0 && root.project-options.length > 0: Text {
                 text: root.filter != "" ? @tr("No matching requests") : @tr("Empty project. Add a folder or a request.");
+                color: Family.muted;
                 wrap: word-wrap;
             }
             tree-scroll := ScrollView {
@@ -274,7 +278,7 @@ export component Sidebar inherits Rectangle {
                             x: menu-from-keyboard ? 12px : touch.mouse-x;
                             y: menu-from-keyboard ? parent.height : touch.mouse-y;
                             width: 150px;
-                            height: row.kind == 1 ? 130px : row.kind == 2 ? 96px : 66px;
+                            height: row.kind == 1 ? 133px : row.kind == 2 ? 101px : 69px;
                             Rectangle {
                                 background: Palette.background;
                                 border-color: Family.hairline;
@@ -325,7 +329,9 @@ export component Sidebar inherits Rectangle {
                                             selected: row-item.menu-choice == (row.kind == 1 ? 2 : row.kind == 2 ? 1 : 0);
                                             activated => { row-item.activate-menu-choice(row.kind == 1 ? 2 : row.kind == 2 ? 1 : 0); }
                                         }
+                                        Rectangle { height: 1px; background: Family.hairline; }
                                         MenuEntry {
+                                            danger: true;
                                             label: @tr("Delete");
                                             selected: row-item.menu-choice == (row.kind == 1 ? 3 : row.kind == 2 ? 2 : 1);
                                             activated => { row-item.activate-menu-choice(row.kind == 1 ? 3 : row.kind == 2 ? 2 : 1); }
@@ -341,6 +347,11 @@ export component Sidebar inherits Rectangle {
                             spacing: 6px;
                             // A case sits under its operation, which already shows the method.
                             if (row.kind == 2 || row.kind == 3) && row.method != "": MethodBadge { method: row.method; }
+                            // Tells a folder apart from a tag heading, which is also bold.
+                            if row.kind == 1: VerticalLayout {
+                                alignment: center;
+                                Icon { source: @image-url("icons/folder.svg"); width: 14px; height: 14px; }
+                            }
                             Text {
                                 text: row.kind == 5 ? @tr("Unbound requests") : row.kind == 4 && row.text == "" ? @tr("Other") : row.text;
                                 overflow: elide;

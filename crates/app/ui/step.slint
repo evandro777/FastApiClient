@@ -1,6 +1,7 @@
 // The review shown before a request moves into the contract or an operation leaves it.
 import { Button, ComboBox, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 import { Family } from "family.slint";
+import { DangerButton } from "controls.slint";
 
 export global StepState {
     // 0 closed, 1 attach to an operation, 2 add to the contract, 3 delete an operation
@@ -93,8 +94,13 @@ export component StepDialog inherits Rectangle {
                     alignment: end;
                     spacing: 8px;
                     Button { text: @tr("Cancel"); clicked => { StepState.kind = 0; } }
-                    Button {
-                        text: StepState.kind == 1 ? @tr("Attach") : StepState.kind == 2 ? @tr("Add") : @tr("Delete");
+                    if StepState.kind == 3: DangerButton {
+                        text: @tr("Delete");
+                        enabled: StepState.can-confirm;
+                        clicked => { StepState.confirm(); }
+                    }
+                    if StepState.kind != 3: Button {
+                        text: StepState.kind == 1 ? @tr("Attach") : @tr("Add");
                         primary: true;
                         enabled: StepState.can-confirm;
                         clicked => { StepState.confirm(); }

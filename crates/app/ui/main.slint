@@ -1,12 +1,12 @@
 import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
-import { AlertIcon, CloseButton, GhostButton, SearchBox, StepButton, TabBar, TabItem } from "controls.slint";
+import { AlertIcon, CloseButton, FilterBar, GhostButton, LabeledIconButton, SearchBox,StepButton, TabBar, TabItem } from "controls.slint";
 import { CodeEdit, CodeEditing, CodeChange, ColorRun, ColorLine, ColoredText } from "code-edit.slint";
 import { EnvEditor } from "env-editor.slint";
 import { ContractState, ContractView, FieldRow } from "contract.slint";
 import { StepDialog, StepState } from "step.slint";
 export { ContractState, FieldRow, StepState }
 import { KeyValueRow, KeyValueTable } from "kv-table.slint";
-import { MainMenu, ManageMenu } from "menu.slint";
+import { FramedButton, MainMenu, ManageMenu } from "menu.slint";
 import { Prompt } from "prompt.slint";
 import { Sidebar, TreeRow } from "sidebar.slint";
 import { ExportRow, Transfer } from "transfer.slint";
@@ -57,7 +57,8 @@ export global Tr {
     public pure function ms(n: int) -> string { return @tr("{} ms", n); }
     public pure function size(bytes: int) -> string {
         if bytes < 1024 { return @tr("{} B", bytes); }
-        return @tr("{} KB", round(bytes / 102.4) / 10);
+        if bytes < 1048576 { return @tr("{} KB", round(bytes / 102.4) / 10); }
+        return @tr("{} MB", round(bytes / 104857.6) / 10);
     }
     public pure function undefined-vars(names: string) -> string { return @tr("Undefined variables: {}", names); }
     public pure function case-reason(kind: int, name: string) -> string {
@@ -95,8 +96,8 @@ export global Tr {
     }
     public pure function step-state(state: int, reasons: string) -> string {
         if state == 0 { return @tr("After this the case is ready to send."); }
-        if state == 1 { return @tr("After this the case needs values. {}", reasons); }
-        return @tr("After this the case CANNOT be sent. {}", reasons);
+        if state == 1 { return @tr("After this the case needs values.\n{}", reasons); }
+        return @tr("After this the case CANNOT be sent.\n{}", reasons);
     }
     public pure function step-cases(count: int, delete: bool) -> string {
         if count == 0 { return @tr("It has no cases."); }
@@ -179,6 +180,110 @@ export global Tr {
     }
 }
 
+// Why a case cannot be sent, one reason per line. A long list scrolls, and "Show all" opens it whole in a popup, so
+// a short window keeps its editor.
+component Reasons inherits HorizontalLayout {
+    in property <string> text;
+    in property <length> limit;
+    in property <length> popup-limit;
+    horizontal-stretch: 1;
+    spacing: 6px;
+    view := ScrollView {
+        horizontal-stretch: 1;
+        min-width: 0px;
+        height: min(root.limit, all.preferred-height);
+        content-height: all.preferred-height;
+        all := Text {
+            // Without a position a ScrollView child is centred, which hides the first line.
+            x: 0px;
+            y: 0px;
+            width: view.visible-width;
+            height: self.preferred-height;
+            text: root.text;
+            wrap: word-wrap;
+        }
+    }
+    // Hidden rather than removed for a short list: adding it would change the width the height is measured from.
+    VerticalLayout {
+        alignment: start;
+        GhostButton {
+            visible: all.preferred-height > root.limit;
+            enabled: self.visible;
+            text: @tr("Show all");
+            clicked => { popup.show(); }
+        }
+    }
+    popup := PopupWindow {
+        x: 0px;
+        y: 0px;
+        width: root.width;
+        height: min(root.popup-limit, whole.preferred-height + 24px);
+        // A click on the scroll bar must not close it.
+        close-policy: close-on-click-outside;
+        Rectangle {
+            background: Palette.background;
+            border-width: 1px;
+            border-color: Family.hairline;
+            border-radius: Family.radius;
+            ScrollView {
+                x: 12px;
+                y: 12px;
+                width: parent.width - 24px;
+                height: parent.height - 24px;
+                content-height: whole.preferred-height;
+                whole := Text {
+                    x: 0px;
+                    y: 0px;
+                    // Narrower than the view, to stay clear of its scroll bar.
+                    width: root.width - 40px;
+                    height: self.preferred-height;
+                    text: root.text;
+                    wrap: word-wrap;
+                }
+            }
+        }
+    }
+}
+
+// A failure that concerns the whole window. The icon says "problem" without relying on the color.
+component ErrorBanner inherits HorizontalLayout {
+    in property <string> text;
+    in property <bool> dismissible: false;
+    callback dismiss();
+    spacing: 8px;
+    VerticalLayout { alignment: center; AlertIcon { tone: Family.danger; } }
+    Text {
+        text: root.text;
+        color: Family.danger;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+        min-width: 0px;
+        vertical-alignment: center;
+    }
+    if root.dismissible: VerticalLayout {
+        alignment: center;
+        CloseButton { label: @tr("Dismiss"); clicked => { root.dismiss(); } }
+    }
+}
+
+// The three modes of a contract project. Segmented, so they do not look like the page tabs below them.
+component ContractModes inherits HorizontalLayout {
+    in property <int> selected-kind;
+    property <int> view: ContractState.view;
+    // A pick assigns `selected`, which drops its binding, so changes made elsewhere are pushed in.
+    changed view => { bar.selected = self.view; }
+    alignment: start;
+    bar := FilterBar {
+        labels: [
+            root.selected-kind == 3 ? @tr("Main" => "Docs") : root.selected-kind == 2 ? @tr("Main" => "Try") : @tr("Main" => "Settings"),
+            @tr("Main" => "Design"),
+            ContractState.draft ? @tr("Main" => "Source (draft)") : @tr("Main" => "Source"),
+        ];
+        selected: ContractState.view;
+        picked => { ContractState.open(self.selected); }
+    }
+}
+
 // An in-window overlay, not a second window: closing Main always ends the app, and ui-snapshot.sh can capture it.
 component About inherits Rectangle {
     in property <string> version;
@@ -252,16 +357,32 @@ component UrlPreview inherits Rectangle {
                 padding: 16px;
                 spacing: 10px;
                 Text { text: @tr("URL preview"); font-size: Family.page-title; font-weight: Family.page-weight; }
-                TextInput {
-                    text: root.url;
-                    single-line: false;
-                    read-only: true;
-                    wrap: word-wrap;
-                    color: Palette.foreground;
-                    selection-background-color: Palette.selection-background;
-                    selection-foreground-color: Palette.selection-foreground;
-                    height: 220px;
-                    init => { self.focus(); }
+                view := ScrollView {
+                    // As tall as the URL, up to a limit; a hidden Text measures the wrapped lines.
+                    height: min(220px, measure.preferred-height);
+                    content-height: measure.preferred-height;
+                    measure := Text {
+                        x: 0px;
+                        y: 0px;
+                        width: view.visible-width;
+                        text: root.url;
+                        wrap: word-wrap;
+                        visible: false;
+                    }
+                    TextInput {
+                        x: 0px;
+                        y: 0px;
+                        width: view.visible-width;
+                        height: measure.preferred-height;
+                        text: root.url;
+                        single-line: false;
+                        read-only: true;
+                        wrap: word-wrap;
+                        color: Palette.foreground;
+                        selection-background-color: Palette.selection-background;
+                        selection-foreground-color: Palette.selection-foreground;
+                        init => { self.focus(); }
+                    }
                 }
                 if root.missing != "": Text {
                     text: @tr("Incomplete preview. Unresolved expressions: {}", root.missing);
@@ -275,7 +396,7 @@ component UrlPreview inherits Rectangle {
                 }
                 HorizontalLayout {
                     alignment: end;
-                    Button { text: @tr("Close"); primary: true; clicked => { root.dismiss(); } }
+                    FramedButton { text: @tr("Close"); clicked => { root.dismiss(); } }
                 }
             }
         }
@@ -301,7 +422,7 @@ export component StartupError inherits Window {
         }
         HorizontalLayout {
             alignment: end;
-            Button { text: @tr("Close"); primary: true; clicked => { root.dismiss(); } }
+            FramedButton { text: @tr("Close"); clicked => { root.dismiss(); } }
         }
     }
 }
@@ -358,7 +479,7 @@ export component Main inherits Window {
     in property <string> operation-method;
     in property <string> operation-path;
     in property <[DocBlock]> operation-docs;
-    in property <string> docs-error;
+    in-out property <string> docs-error;
     in property <string> operation-summary;
     in property <styled-text> operation-description;
     in property <bool> has-operation-description;
@@ -376,8 +497,8 @@ export component Main inherits Window {
     // New names of invalid project files that were moved aside, and the folder they are in.
     in property <string> moved-files;
     in property <string> projects-folder;
-    in property <string> open-error;
-    in property <string> settings-error;
+    in-out property <string> open-error;
+    in-out property <string> settings-error;
     in-out property <bool> prompt-open: false;
     // 0 rename the selection, 1 delete it, 2 new environment, 3 rename environment, 4 delete environment, 5 new
     // project, 6 rename project, 7 delete project, 8 confirm sending a file, 9 Send prompt, 10 new folder, 11 new request
@@ -634,40 +755,33 @@ export component Main inherits Window {
             padding: 8px;
             spacing: 8px;
 
-            if root.save-error != "": Text {
+            // Only reports of a one-off action can be dismissed; the others stay true until the cause is fixed.
+            if root.save-error != "": ErrorBanner {
                 text: @tr("Could not save project \"{}\": {}. Changes remain in memory; retrying automatically. Keep this window open until saving succeeds.", root.save-project, root.save-error);
-                color: Family.danger;
-                wrap: word-wrap;
             }
-            if root.delete-error != "": Text {
+            if root.delete-error != "": ErrorBanner {
                 text: @tr("Could not delete project \"{}\": {}. The project was kept; try deleting it again after fixing the error.", root.failed-delete-project, root.delete-error);
-                color: Family.danger;
-                wrap: word-wrap;
             }
-            if root.load-error != "": Text {
+            if root.load-error != "": ErrorBanner {
                 text: @tr("Could not read: {}. The files were left where they are, so nothing was lost. Fix their permissions and restart the app.", root.load-error);
-                color: Family.danger;
-                wrap: word-wrap;
             }
-            if root.moved-files != "": Text {
+            if root.moved-files != "": ErrorBanner {
                 text: @tr("Damaged or badly named project files were not opened. Nothing was deleted: they were renamed to {} in {}.", root.moved-files, root.projects-folder);
-                color: Family.danger;
-                wrap: word-wrap;
             }
-            if root.open-error != "": Text {
+            if root.open-error != "": ErrorBanner {
                 text: @tr("Could not open the response in an editor: {}", root.open-error);
-                color: Family.danger;
-                wrap: word-wrap;
+                dismissible: true;
+                dismiss => { root.open-error = ""; }
             }
-            if root.settings-error != "": Text {
+            if root.settings-error != "": ErrorBanner {
                 text: @tr("Could not save your preferences: {}", root.settings-error);
-                color: Family.danger;
-                wrap: word-wrap;
+                dismissible: true;
+                dismiss => { root.settings-error = ""; }
             }
-            if root.docs-error != "": Text {
+            if root.docs-error != "": ErrorBanner {
                 text: @tr("Could not open the documentation preview: {}", root.docs-error);
-                color: Family.danger;
-                wrap: word-wrap;
+                dismissible: true;
+                dismiss => { root.docs-error = ""; }
             }
             if root.selected-kind >= 0 && root.has-contract: HorizontalLayout {
                 spacing: 6px;
@@ -686,20 +800,7 @@ export component Main inherits Window {
                     clicked => { root.transfer-prepare(0); root.transfer-format = 1; root.transfer-open = true; }
                 }
             }
-            if root.selected-kind >= 0 && root.has-contract: TabBar {
-                TabItem {
-                    title: root.selected-kind == 3 ? @tr("Docs") : root.selected-kind == 2 ? @tr("Try") : @tr("Settings");
-                    active: ContractState.view == 0;
-                    clicked => { ContractState.open(0); }
-                }
-                TabItem { title: @tr("Design"); active: ContractState.view == 1; clicked => { ContractState.open(1); } }
-                TabItem {
-                    title: @tr("Source");
-                    dot: ContractState.draft;
-                    active: ContractState.view == 2;
-                    clicked => { ContractState.open(2); }
-                }
-            }
+            if root.selected-kind >= 0 && root.has-contract: ContractModes { selected-kind: root.selected-kind; }
             if root.selected-kind >= 0 && ContractState.view != 0: ContractView { vertical-stretch: 1; }
             if root.selected-kind == 3 && ContractState.view == 0: VerticalLayout {
                 vertical-stretch: 1;
@@ -787,16 +888,21 @@ export component Main inherits Window {
                 alignment: center;
                 spacing: 12px;
                 Text {
-                    text: @tr("Create a project: open Manage and choose New project, then add a request.");
+                    text: @tr("Create a project to start.");
                     wrap: word-wrap;
                     horizontal-alignment: center;
                 }
                 HorizontalLayout {
                     alignment: center;
+                    spacing: 8px;
                     Button {
                         text: @tr("New project");
                         primary: true;
                         clicked => { root.prompt-kind = 5; root.prompt-text = ""; root.prompt-open = true; }
+                    }
+                    Button {
+                        text: @tr("Import");
+                        clicked => { root.transfer-prepare(1); root.transfer-open = true; }
                     }
                 }
             }
@@ -822,17 +928,32 @@ export component Main inherits Window {
                         placeholder-text: @tr("https://example.com/api");
                         accepted => { root.send(); }
                     }
-                    if root.sending: GhostButton {
-                        text: @tr("Cancel request");
-                        clicked => { root.cancel-send(); }
-                    }
-                    if !root.sending: Button {
-                        text: @tr("Preview URL");
+                    // An icon, so the URL keeps the width; its name shows on hover.
+                    LabeledIconButton {
+                        glyph: @image-url("icons/eye.svg");
+                        label: @tr("Preview URL");
+                        enabled: !root.sending;
                         clicked => { root.preview-url(); }
                     }
+                    // Cancel takes Send's place and size, so nothing moves. Two elements, so keyboard focus on Send
+                    // does not turn into focus on Cancel.
+                    if root.sending: Button {
+                        // The second click of a double click on Send lands here: ignore it.
+                        property <bool> armed;
+                        Timer {
+                            interval: 500ms;
+                            running: !parent.armed;
+                            triggered => { parent.armed = true; }
+                        }
+                        width: 96px;
+                        text: @tr("Cancel");
+                        clicked => { if self.armed { root.cancel-send(); } }
+                    }
                     if !root.sending: Button {
+                        width: 96px;
                         text: @tr("Send");
-                        primary: true;
+                        // Still clickable when blocked (it says why), but no longer offered as the next step.
+                        primary: root.case-state != 2;
                         clicked => { root.send(); }
                     }
                 }
@@ -859,11 +980,10 @@ export component Main inherits Window {
                         font-weight: Family.section-weight;
                         vertical-alignment: top;
                     }
-                    if root.case-reasons != "": Text {
+                    if root.case-reasons != "": Reasons {
                         text: root.case-reasons;
-                        wrap: word-wrap;
-                        horizontal-stretch: 1;
-                        min-width: 0px;
+                        limit: root.height < 660px ? 40px : 76px;
+                        popup-limit: root.height - 32px;
                     }
                 }
                 if root.selected-kind == 2 && root.warning-vars != "": HorizontalLayout {
@@ -873,9 +993,16 @@ export component Main inherits Window {
                         text: Tr.undefined-vars(root.warning-vars);
                         color: Family.warning;
                         wrap: word-wrap;
-                        horizontal-stretch: 1;
+                        horizontal-stretch: 0;
+                        min-width: 0px;
                         vertical-alignment: center;
                     }
+                    GhostButton {
+                        text: @tr("Edit environments…");
+                        clicked => { root.manage-envs(); root.envs-open = true; }
+                    }
+                    // Takes the spare width, so the button stays beside its warning.
+                    Rectangle { horizontal-stretch: 1; }
                 }
                 if root.selected-kind < 2: HorizontalLayout {
                     spacing: 6px;
@@ -1046,6 +1173,7 @@ export component Main inherits Window {
                                 wrap: word-wrap;
                             }
                             if root.auth-type == 2: VerticalLayout {
+                                max-width: 520px;
                                 spacing: 8px;
                                 Text { text: @tr("Username"); color: Family.muted; font-size: Family.caption; }
                                 VarLineEdit { var-names: root.var-names; text <=> root.auth-username; placeholder-text: @tr("Username"); }
@@ -1058,6 +1186,7 @@ export component Main inherits Window {
                                 }
                             }
                             if root.auth-type == 3: VerticalLayout {
+                                max-width: 520px;
                                 spacing: 8px;
                                 Text { text: @tr("Token"); color: Family.muted; font-size: Family.caption; }
                                 VarLineEdit {
@@ -1198,8 +1327,12 @@ export component Main inherits Window {
                                     enabled: root.response-kind != 0;
                                     selected(_) => { root.response-view(false); }
                                 }
-                                if root.has-response: Text { text: Tr.ms(root.time-ms); color: Family.muted; vertical-alignment: center; }
-                                if root.has-response: Text { text: Tr.size(root.size-bytes); color: Family.muted; vertical-alignment: center; }
+                                if root.has-response: HorizontalLayout {
+                                    padding-left: 8px;
+                                    spacing: 16px;
+                                    Text { text: Tr.ms(root.time-ms); color: Family.muted; vertical-alignment: center; }
+                                    Text { text: Tr.size(root.size-bytes); color: Family.muted; vertical-alignment: center; }
+                                }
                                 Rectangle { horizontal-stretch: 1; }
                                 GhostButton {
                                     text: @tr("Copy");
@@ -1214,7 +1347,7 @@ export component Main inherits Window {
                                     clicked => { root.search-open = true; root.search-focus += 1; }
                                 }
                             }
-                            if root.truncated: Text { text: @tr("Truncated at 1 MB"); color: Family.warning; }
+                            if root.truncated && root.has-response && root.response-tab == 0: Text { text: @tr("Truncated at 1 MB"); color: Family.warning; }
                             if root.has-response && root.response-tab == 0 && (root.response-processing || root.response-notice == 2 || (root.response-mode == 1 && root.response-notice == 1)): Text {
                                 text: root.response-processing ? @tr("Beautifying…")
                                     : root.response-notice == 1 ? @tr("Could not format this response. Showing original text with syntax colors.")
@@ -1373,7 +1506,9 @@ export component Main inherits Window {
         selected: root.transfer-selected;
         message: root.transfer-kind < 0 ? "" : Tr.transfer-message(root.transfer-kind, root.transfer-detail, root.transfer-count, root.transfer-ready, root.transfer-unsupported);
         ok: root.transfer-kind == 1 || root.transfer-kind == 2 || root.transfer-kind == 12 || root.transfer-kind == 13
-            || root.transfer-kind == 17 || root.transfer-kind == 18 || root.transfer-kind == 20;
+            || root.transfer-kind == 20;
+        // Imported, with logins that were dropped.
+        partial: root.transfer-kind == 17 || root.transfer-kind == 18;
         picking: root.transfer-picking;
         open-html-path: root.transfer-html-path;
         toggled(i, on) => { root.export-toggled(i, on); }
@@ -1395,6 +1530,7 @@ export component Main inherits Window {
             || root.prompt-kind == 6 || root.prompt-kind == 9 || root.prompt-kind == 10 || root.prompt-kind == 11 || root.prompt-kind == 14;
         // Uploading a file needs a deliberate choice: a repeated or held Enter that started the Send must not approve it.
         enter-confirms: root.prompt-kind != 8;
+        destructive: root.prompt-kind == 1 || root.prompt-kind == 4 || root.prompt-kind == 7;
         title: root.prompt-kind == 9 ? root.send-prompt-title : root.prompt-title(root.prompt-kind);
         message: root.prompt-kind == 9 ? root.send-prompt-description : root.prompt-message(root.prompt-kind);
         confirm-label: root.prompt-kind == 9 ? @tr("OK") : root.prompt-confirm(root.prompt-kind);

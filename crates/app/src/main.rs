@@ -318,6 +318,10 @@ fn main() {
             ui.set_send_host("api.example.com".into());
             ui.set_send_elapsed_ms(12_345);
         }
+        Ok("delete-confirm") if fixture_run && ui.get_selected_kind() == 2 => {
+            ui.set_prompt_kind(1);
+            ui.set_prompt_open(true);
+        }
         Ok("new-folder") if fixture_run => ui.invoke_ask_create(true),
         Ok("new-request") if fixture_run => ui.invoke_ask_create(false),
         Ok("folder-menu") if fixture_run => {
@@ -936,7 +940,7 @@ fn readiness_lines(ui: &Main, reasons: &[Reason]) -> (i32, String) {
     } else {
         i32::from(!reasons.is_empty())
     };
-    (state, lines.join(" "))
+    (state, lines.join("\n"))
 }
 
 fn clear_live_progress(ui: &Main, c: &Ctx) {

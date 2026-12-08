@@ -17,6 +17,7 @@ export global ContractState {
     in property <string> diagnostics;
     // The open node of the Design view, as a JSON pointer.
     in property <string> pointer;
+    in property <string> breadcrumb; // the same node, as the user reads it
     in property <bool> missing;
     in property <bool> creatable;
     in property <bool> scalar;
@@ -42,7 +43,6 @@ export global ContractState {
 
 component Section inherits Button {
     in property <string> target;
-    checked: ContractState.pointer == root.target;
     clicked => { ContractState.go(root.target); }
 }
 
@@ -76,9 +76,16 @@ component DraftBar inherits VerticalLayout {
         }
     }
     if ContractState.diagnostics != "": log := ScrollView {
-        // A wrapped TextInput reports one line of height, so estimate two lines per message.
-        height: min(88px, max(1, ContractState.errors + ContractState.warnings) * 32px);
+        // A wrapped TextInput reports one line of height, so a hidden Text measures it.
+        height: min(88px, measure.preferred-height);
+        measure := Text {
+            width: log.visible-width;
+            text: ContractState.diagnostics;
+            wrap: word-wrap;
+            visible: false;
+        }
         TextInput {
+            height: measure.preferred-height;
             width: log.visible-width;
             text: ContractState.diagnostics;
             read-only: true;
@@ -135,9 +142,9 @@ component FieldLine inherits Rectangle {
 component Design inherits VerticalLayout {
     spacing: 8px;
     property <string> new-name;
-    HorizontalLayout {
+    // Wraps: translated names do not fit one row in the smallest window.
+    FlexboxLayout {
         spacing: 4px;
-        alignment: start;
         Section { text: @tr("API info"); target: "/info"; }
         Section { text: @tr("Servers"); target: "/servers"; }
         if ContractState.operation-pointer != "": Section { text: @tr("Operation"); target: ContractState.operation-pointer; }
@@ -150,7 +157,7 @@ component Design inherits VerticalLayout {
         spacing: 8px;
         Button { text: @tr("Up"); enabled: ContractState.pointer != ""; clicked => { ContractState.up(); } }
         Text {
-            text: ContractState.pointer == "" ? "/" : ContractState.pointer;
+            text: ContractState.breadcrumb == "" ? "/" : ContractState.breadcrumb;
             font-family: CodeEditing.monospace-family;
             overflow: elide;
             min-width: 0px;

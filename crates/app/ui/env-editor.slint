@@ -1,6 +1,7 @@
 import { Button, ComboBox, Palette, VerticalBox } from "std-widgets.slint";
 import { CodeEdit } from "code-edit.slint";
 import { Family } from "family.slint";
+import { DangerButton } from "controls.slint";
 
 // An in-window dialog (like About) to edit the environments of the selected project, each one a JSON object.
 export component EnvEditor inherits Rectangle {
@@ -42,21 +43,16 @@ export component EnvEditor inherits Rectangle {
             x: (parent.width - self.width) / 2;
             y: (parent.height - self.height) / 2;
             background: Palette.background;
-            border-radius: 8px;
+            border-radius: Family.radius;
             border-width: 1px;
             border-color: Family.hairline;
             TouchArea { }
             VerticalBox {
                 spacing: 8px;
                 Text { text: @tr("Environments"); font-size: Family.page-title; font-weight: Family.page-weight; }
-                HorizontalLayout {
-                    spacing: 4px;
-                    Text {
-                        text: @tr("Each environment is a JSON object. Use its keys in URLs, headers, params and bodies, like");
-                        wrap: word-wrap;
-                        horizontal-stretch: 1;
-                    }
-                    Text { text: "{{host}}"; font-weight: Family.section-weight; }
+                Text {
+                    text: @tr("Each environment is a JSON object. Use its keys in URLs, headers, params and bodies, like {}.", "{{host}}");
+                    wrap: word-wrap;
                 }
                 HorizontalLayout {
                     spacing: 4px;
@@ -69,7 +65,7 @@ export component EnvEditor inherits Rectangle {
                     }
                     Button { text: @tr("Add"); enabled: !root.dirty; clicked => { root.add(); } }
                     Button { text: @tr("Rename"); enabled: root.names.length > 0 && !root.dirty; clicked => { root.rename(); } }
-                    Button { text: @tr("Delete"); enabled: root.names.length > 0 && !root.dirty; clicked => { root.delete(); } }
+                    DangerButton { text: @tr("Delete"); enabled: root.names.length > 0 && !root.dirty; clicked => { root.delete(); } }
                 }
                 if root.names.length == 0: Text {
                     text: @tr("No environments yet. Add one to define variables such as the host or a token.");

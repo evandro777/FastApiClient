@@ -19,6 +19,7 @@ export component Transfer inherits Rectangle {
     in property <int> selected; // how many rows are ticked
     in property <string> message; // already translated; "" for none
     in property <bool> ok; // the message reports success
+    in property <bool> partial; // it worked, but something needs the user's attention
     in property <bool> picking; // a file chooser or import worker is active
     callback toggled(int, bool);
     callback browse();
@@ -75,7 +76,12 @@ export component Transfer inherits Rectangle {
                 }
                 HorizontalLayout {
                     spacing: 8px;
-                    Text { text: @tr("Format"); vertical-alignment: center; }
+                    format-label := Text {
+                        // As wide as the path's label below, so the two fields line up.
+                        min-width: max(64px, self.preferred-width);
+                        text: @tr("Format");
+                        vertical-alignment: center;
+                    }
                     ComboBox {
                         horizontal-stretch: 1;
                         // Product names, not translated.
@@ -101,6 +107,11 @@ export component Transfer inherits Rectangle {
                 }
                 HorizontalLayout {
                     spacing: 8px;
+                    Text {
+                        width: format-label.min-width;
+                        text: root.exporting ? @tr("Folder") : @tr("File");
+                        vertical-alignment: center;
+                    }
                     LineEdit {
                         text <=> root.path;
                         placeholder-text: root.exporting ? @tr("Folder to save the files in") : @tr("Path of the file");
@@ -136,7 +147,7 @@ export component Transfer inherits Rectangle {
                 if root.message != "": Text {
                     text: root.message;
                     wrap: word-wrap;
-                    color: root.ok ? Family.success : Family.danger;
+                    color: root.partial ? Family.warning : root.ok ? Family.success : Family.danger;
                 }
                 if root.open-html-path != "": Button {
                     text: @tr("Open in browser");
