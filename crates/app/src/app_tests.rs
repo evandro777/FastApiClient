@@ -433,20 +433,24 @@ pub fn request_switch_keeps_responses(events: &Receiver<Box<dyn FnOnce() + Send>
     );
 
     let editing = ui.global::<crate::CodeEditing>();
-    editing.invoke_undo_push(0, "another request's body".into(), 0, 0);
+    let editor = ui.global::<crate::EditorHost>();
+    // How many changes the person made to a slot's text: undo that does something counts as one.
+    let edits = |slot| editing.get_edits().row_data(slot).unwrap_or(0);
+    let undo = |slot: i32| editor.invoke_key(slot, "z".into(), true, false, false);
+    editor.invoke_typed(0, "x".into());
+    let typed = edits(0);
+    undo(0);
+    assert_eq!(edits(0), typed + 1, "typing cannot be undone");
+    editor.invoke_typed(0, "x".into());
     ui.invoke_select(0, -1, 2, -1);
-    assert_eq!(
-        editing.invoke_undo_pop(0).anchor,
-        -1,
-        "undo carried over to another request"
-    );
-    editing.invoke_undo_push(2, "another environment".into(), 0, 0);
+    let before = edits(0);
+    undo(0);
+    assert_eq!(edits(0), before, "undo carried over to another request");
+    editor.invoke_typed(2, "x".into());
     ui.invoke_manage_envs();
-    assert_eq!(
-        editing.invoke_undo_pop(2).anchor,
-        -1,
-        "undo carried over to another environment"
-    );
+    let before = edits(2);
+    undo(2);
+    assert_eq!(edits(2), before, "undo carried over to another environment");
 }
 
 fn environment_changes(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() + Send>>) {

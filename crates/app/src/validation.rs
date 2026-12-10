@@ -1,127 +1,44 @@
 //! Advisory checks only: never rewrite the draft or change whether a request can be sent.
 use crate::Validation;
+use code_edit_slint::code_edit::format::{self, Lang, ProblemKind};
 use fastapiclient_core::http::small_text;
-pub(crate) use fastapiclient_core::model::json_without_comments;
 
 // kind: 0 pending, 1 valid, 2 parser error, 3 template, 4 DTD, 5 comment, 6/7 newline, 8 tab, 9 control, 10 printable, 11 size.
 pub fn check(text: &str, body_type: i32) -> Validation {
-    let result = |kind, detail: String, line, column| Validation {
+    let only = |kind| Validation {
         kind,
-        detail: detail.into(),
-        line,
-        column,
         ..Default::default()
     };
-    if matches!(body_type, 3 | 4) && !small_text(text) {
-        return result(11, String::new(), 0, 0);
+    let lang = match body_type {
+        3 => Lang::Json,
+        4 => Lang::Xml,
+        _ => return Validation::default(),
+    };
+    if !small_text(text) {
+        return only(11);
     }
     // Template contents need not follow JSON quoting or comment syntax, even while incomplete.
-    if matches!(body_type, 3 | 4) && text.contains("{{") {
-        return result(3, String::new(), 0, 0);
+    if text.contains("{{") {
+        return only(3);
     }
-    let json = if body_type == 3 {
-        match json_without_comments(text) {
-            Ok(json) => Some(json),
-            Err(offset) => {
-                return result(5, String::new(), location(text, offset).0, location(text, offset).1);
-            }
-        }
-    } else {
-        None
+    let Err(problem) = format::check(text, lang) else {
+        return only(1);
     };
-    let input = json.as_deref().unwrap_or(text);
-    let error = if body_type == 3 {
-        match serde_json::from_str::<serde_json::Value>(input) {
-            Ok(_) => None,
-            Err(e) => return json_error(text, input, e),
-        }
-    } else if body_type == 4 {
-        match roxmltree::Document::parse(input) {
-            Err(roxmltree::Error::DtdDetected) => return result(4, String::new(), 0, 0),
-            Err(e) => Some(e.to_string()),
-            Ok(_) => None,
-        }
-    } else {
-        return Validation::default();
-    };
-    match error {
-        Some(error) => result(2, error, 0, 0),
-        None => result(1, String::new(), 0, 0),
-    }
-}
-
-fn location(text: &str, offset: usize) -> (i32, i32) {
-    let prefix = &text[..offset];
-    (
-        prefix.bytes().filter(|&b| b == b'\n').count() as i32 + 1,
-        prefix.rsplit('\n').next().unwrap_or("").chars().count() as i32 + 1,
-    )
-}
-
-fn json_error(text: &str, masked: &str, error: serde_json::Error) -> Validation {
-    let start = masked
-        .split_inclusive('\n')
-        .take(error.line().saturating_sub(1))
-        .map(str::len)
-        .sum::<usize>();
-    let offset = start + error.column().saturating_sub(1);
-    let diagnostic = |kind, offset, character: String| {
-        let (line, column) = location(text, offset);
-        Validation {
-            kind,
-            line,
-            column,
-            character: character.into(),
-            detail: error.to_string().into(),
-        }
-    };
-    // Scan the masked source: serde reports a range for controls, and a newline's position can be on the next line.
-    let (mut quoted, mut escaped) = (false, false);
-    for (offset, ch) in masked.char_indices() {
-        if offset > start + error.column() {
-            break;
-        }
-        if quoted && ch <= '\u{1f}' {
-            let kind = match ch {
-                '\n' | '\r' if text[..offset].ends_with(['“', '”']) => 7,
-                '\n' | '\r' => 6,
-                '\t' => 8,
-                _ => 9,
-            };
-            let code = format!("U+{:04X}", ch as u32);
-            let character = match ch {
-                '\n' => format!("↵, \\n, {code}"),
-                '\r' => format!("↵, \\r, {code}"),
-                '\t' => format!("⇥, \\t, {code}"),
-                _ => code,
-            };
-            return diagnostic(kind, offset, character);
-        }
-        if escaped {
-            escaped = false;
-        } else if quoted && ch == '\\' {
-            escaped = true;
-        } else if ch == '"' {
-            quoted = !quoted;
-        }
-    }
-    if let Some(ch) = text
-        .get(offset..)
-        .and_then(|s| s.chars().next())
-        .filter(|c| !error.is_eof() && !c.is_whitespace() && !c.is_control())
-    {
-        return diagnostic(10, offset, format!("{ch} (U+{:04X})", ch as u32));
-    }
+    // A plain parser error names its place in the message.
+    let located = problem.kind != ProblemKind::Parse;
     Validation {
-        kind: 2,
-        detail: error.to_string().into(),
-        ..Default::default()
+        kind: problem.kind as i32,
+        line: if located { problem.line as i32 } else { 0 },
+        column: if located { problem.column as i32 } else { 0 },
+        character: problem.character.into(),
+        detail: problem.detail.into(),
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use code_edit_slint::code_edit::format::json_without_comments;
 
     #[test]
     fn large_payloads_skip_automatic_parsing() {

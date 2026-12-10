@@ -27,6 +27,7 @@ slint::include_modules!();
 
 #[cfg(test)]
 mod app_tests;
+mod code_host;
 mod contract_view;
 mod editor;
 mod external;
@@ -852,7 +853,7 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
             editor::load(ui, &c.tables, &c.methods, node);
         }
         // Every request body shares one undo history, and the editor cannot always tell that its text changed hands.
-        ui.global::<CodeEditing>().invoke_undo_clear(0);
+        ui.global::<CodeEditing>().invoke_reset(0);
         ui.set_tab(tab);
     }
     refresh_envs(ui, &app.ws);
@@ -919,7 +920,7 @@ fn load_env_text(ui: &Main, ws: &Workspace) {
     let text = ws.env_text(ui.get_env_edit_index().max(0) as usize, spaces);
     ui.set_env_text(text.unwrap_or_default().into());
     // Undo must not bring in the text of the environment edited before.
-    ui.global::<CodeEditing>().invoke_undo_clear(2);
+    ui.global::<CodeEditing>().invoke_reset(2);
     ui.set_env_error_kind(-1);
     ui.set_env_dirty(false);
 }
@@ -1691,71 +1692,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             load_env_text(&ui, &c.app.borrow().ws);
         }
     });
-    let code_editing = ui.global::<CodeEditing>();
-    // The software renderer treats "monospace" as a literal name; resolve the system's generic family first.
-    let mut fonts = slint::fontique_012::shared_collection();
-    let mono = fonts
-        .generic_families(slint::fontique_012::fontique::GenericFamily::Monospace)
-        .next();
-    if let Some(family) = mono {
-        code_editing.set_monospace_family(fonts.family_name(family).unwrap_or("DejaVu Sans Mono").into());
-    }
-    code_editing.on_indent({
-        let weak = ui.as_weak();
-        move |text, anchor, caret, unindent| {
-            let spaces = weak
-                .upgrade()
-                .map(|ui| if ui.get_indent_spaces() == 2 { 2 } else { 4 })
-                .unwrap_or(4);
-            editor::indent(&text, anchor.max(0) as usize, caret.max(0) as usize, unindent, spaces)
-        }
-    });
-    code_editing.on_toggle_comment(|text, anchor, caret| {
-        editor::toggle_comment(&text, anchor.max(0) as usize, caret.max(0) as usize)
-    });
-    code_editing.on_enter({
-        let weak = ui.as_weak();
-        move |text, anchor, caret, kind| {
-            let spaces = weak
-                .upgrade()
-                .map(|ui| if ui.get_indent_spaces() == 2 { 2 } else { 4 })
-                .unwrap_or(4);
-            editor::enter(&text, anchor.max(0) as usize, caret.max(0) as usize, kind, spaces)
-        }
-    });
-    code_editing.on_format({
-        let weak = ui.as_weak();
-        move |text, kind| {
-            let spaces = weak
-                .upgrade()
-                .map(|ui| if ui.get_indent_spaces() == 2 { 2 } else { 4 })
-                .unwrap_or(4);
-            payload::format(&text, kind, spaces).into()
-        }
-    });
-    // Bounded: typing pushes one entry per edit.
-    let history: Rc<RefCell<HashMap<i32, Vec<CodeChange>>>> = Rc::default();
-    code_editing.on_undo_push({
-        let history = history.clone();
-        move |slot, text, anchor, caret| {
-            let mut history = history.borrow_mut();
-            editor::push_undo(history.entry(slot).or_default(), CodeChange { text, anchor, caret });
-        }
-    });
-    code_editing.on_undo_pop({
-        let history = history.clone();
-        move |slot| match history.borrow_mut().entry(slot).or_default().pop() {
-            Some(change) => change,
-            None => CodeChange {
-                anchor: -1,
-                ..Default::default()
-            },
-        }
-    });
-    code_editing.on_undo_clear(move |slot| {
-        history.borrow_mut().remove(&slot);
-    });
-    code_editing.on_line_numbers(|text| editor::line_numbers(&text).into());
+    code_host::wire(ui);
     let validation_timer = slint::Timer::default();
     ui.on_validate_body({
         let weak = ui.as_weak();

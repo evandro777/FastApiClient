@@ -1,355 +1,111 @@
-import { Palette, ScrollView } from "std-widgets.slint";
-import { VarAssist, VarList } from "var-popup.slint";
+import { Palette } from "std-widgets.slint";
+import { HostedEditor } from "@code-edit/host.slint";
 import { Family } from "family.slint";
 
-// The text edit that Rust helps: Slint strings have no substring, so the indentation is inserted by Rust.
-export struct CodeChange { text: string, anchor: int, caret: int }
-export struct ColorRun { text: string, kind: int }
-export struct ColorLine { runs: [ColorRun] }
-export struct ColoredText { source: string, kind: int, lines: [ColorLine] }
+// The Slint side of code_host.rs. A screen's `text` property stays the app's own copy of its editor's text.
 export global CodeEditing {
     in property <string> monospace-family: "DejaVu Sans Mono";
-    pure callback indent(string, int, int, bool) -> CodeChange;
-    pure callback enter(string, int, int, int) -> CodeChange;
-    pure callback toggle-comment(string, int, int) -> CodeChange;
-    pure callback format(string, int) -> string;
-    pure callback line-numbers(string) -> string;
-    callback highlight(string, int, int);
-    // Undo history kept in Rust: setting the text from code (Format, Tab, Enter, picks) wipes the widget's own.
-    callback undo-push(int, string, int, int);
-    callback undo-pop(int) -> CodeChange;
-    callback undo-clear(int);
-    in property <ColoredText> request;
-    in property <ColoredText> response;
-    in property <ColoredText> environment;
+    in-out property <int> indent-spaces: 4;
+    // slot, text, syntax kind, read-only
+    callback load(int, string, int, bool);
+    // Forget the undo history: another request or environment is on screen.
+    callback reset(int);
+    // slot, body kind
+    callback format(int, int);
+    // slot, anchor and caret as byte offsets of the loaded text
+    callback select(int, int, int);
+    callback copy-all(int);
+    // What the person made of a slot's text: `edits[slot]` counts, `edited-texts[slot]` holds it.
+    in property <[int]> edits;
+    in property <[string]> edited-texts;
 }
 
-// A multi-line editor for JSON, XML and environment text. It looks like the standard `TextEdit`, but Tab indents
-// and Shift+Tab unindents the selected lines; in JSON, Ctrl+/ toggles `//` comments.
+// The shared code editor (FastEdit's) in a framed field. Tab indents; after Esc it moves the focus.
 export component CodeEdit inherits Rectangle {
-    in-out property <string> text <=> input.text;
+    // 0 request body, 1 response, 2 environment, 3 contract, 4 contract field (see code_host.rs).
+    in property <int> slot;
+    in-out property <string> text;
     callback edited(string);
-    // Variables offered after `{{` or Ctrl+Space; empty for the environment editor, which defines them.
-    in property <[string]> var-names;
-    in property <bool> var-assist: false;
-    // Zero leaves Enter, wrapping and paste behavior native; nonzero selects JSON or XML code editing.
+    // 0 is plain text (wraps, no line numbers), 1 code, 3 JSON, 4 XML.
     in property <int> body-kind;
-    in property <bool> read-only: false;
     in property <int> syntax-kind: root.body-kind;
+    in property <bool> read-only;
     in property <int> jump-offset: -1;
-    in property <int> highlight-slot: root.read-only ? 1 : root.body-kind == 0 ? -1 : 0;
     property <bool> code-mode: root.body-kind != 0 || root.syntax-kind != 0;
-    property <ColoredText> colored: root.highlight-slot == 0 ? CodeEditing.request
-        : root.highlight-slot == 2 ? CodeEditing.environment : CodeEditing.response;
-    property <bool> coloring: root.syntax-kind != 0 && root.colored.kind == root.syntax-kind
-        && root.colored.source == root.text && input.preedit-text == "";
-    property <bool> caret-visible: true;
-    // Native line spacing is fractional but a two-line measurement is rounded, which drifts the colors away from
-    // the caret and selection: average over the whole input instead.
-    property <length> line-height: root.coloring ? input.preferred-height / max(1, root.colored.lines.length)
-        : two-lines.preferred-height - one-line.preferred-height;
-    property <int> first-line: max(0, floor(-view.content-y / root.line-height));
-    property <int> visible-lines: ceil(view.visible-height / root.line-height) + 1;
-    changed text => {
-        CodeEditing.highlight(root.text, root.syntax-kind, root.highlight-slot);
-        // A text that did not come from our own edits (another request) starts a new history.
-        if root.tracked && root.text != root.last-text {
-            if !root.pasting { CodeEditing.undo-clear(root.highlight-slot); }
-            root.pasting = false;
-            root.last-text = root.text;
-        }
-    }
-    changed syntax-kind => { CodeEditing.highlight(root.text, root.syntax-kind, root.highlight-slot); }
-    init => {
-        CodeEditing.highlight(root.text, root.syntax-kind, root.highlight-slot);
-        root.last-text = root.text;
-        if root.jump-offset >= 0 { root.jump(root.jump-offset); }
-    }
-    public function set-selection-offsets(anchor: int, caret: int) { input.set-selection-offsets(anchor, caret); }
-    public function jump(offset: int) { input.set-selection-offsets(offset, offset); input.focus(); }
-    public function select-all() { input.select-all(); }
-    public function copy() { input.copy(); }
-    public function format-body() {
-        let formatted = CodeEditing.format(input.text, root.body-kind);
-        if formatted != input.text {
-            root.apply({ text: formatted, anchor: input.anchor-position-byte-offset, caret: input.cursor-position-byte-offset });
-        }
-        input.focus();
-    }
-    changed jump-offset => { if root.jump-offset >= 0 { root.jump(root.jump-offset); } }
-    property <length> gutter-width: root.body-kind == 0 ? 0px : numbers.preferred-width + 16px;
-    // The text and cursor before the last pick, for Ctrl+Z (setting the text from code bypasses the widget's undo).
-    property <string> undo-text;
-    property <int> undo-caret;
-    property <int> undo-anchor;
-    property <bool> can-undo;
-    property <bool> tracked: root.body-kind != 0 && !root.read-only;
-    property <string> last-text;
-    // A paste is recorded before it runs; the text change it causes is ours, not a new request's text.
-    property <bool> pasting;
-    property <bool> tab-navigation;
-    property <length> cx;
-    property <length> cy;
+    property <int> edit-count: CodeEditing.edits[root.slot];
+    property <int> spaces: CodeEditing.indent-spaces;
+
     background: Palette.control-background;
     border-radius: 4px;
     border-width: 1px;
-    border-color: input.has-focus ? Palette.accent-background : Family.hairline;
+    border-color: editor.has-focus ? Palette.accent-background : Family.hairline;
     horizontal-stretch: 1;
     vertical-stretch: 1;
-    forward-focus: input;
-    accessible-role: text-input;
-    accessible-value <=> input.text;
+    forward-focus: editor;
 
-    function remember() {
-        root.undo-text = input.text;
-        root.undo-anchor = input.anchor-position-byte-offset;
-        root.undo-caret = input.cursor-position-byte-offset;
+    function load() { CodeEditing.load(root.slot, root.text, root.syntax-kind, root.read-only); }
+    // The last edit this field took; a screen built again must not take an old one.
+    property <int> taken;
+    function sync() {
+        if CodeEditing.edits[root.slot] == root.taken { return; }
+        root.taken = CodeEditing.edits[root.slot];
+        root.text = CodeEditing.edited-texts[root.slot];
+        root.edited(root.text);
     }
-    function apply(change: CodeChange) {
-        if root.tracked {
-            CodeEditing.undo-push(root.highlight-slot, input.text, input.anchor-position-byte-offset, input.cursor-position-byte-offset);
-            root.last-text = change.text;
-        } else {
-            root.remember();
-            root.can-undo = true;
-        }
-        input.text = change.text;
-        input.set-selection-offsets(change.anchor, change.caret);
-        list.dismiss();
-        root.edited(input.text);
+    public function format-body() {
+        CodeEditing.format(root.slot, root.body-kind);
+        root.sync();
+        editor.focus-editor();
     }
-    function toggle-comment() {
-        root.apply(CodeEditing.toggle-comment(input.text, input.anchor-position-byte-offset, input.cursor-position-byte-offset));
+    public function set-selection-offsets(anchor: int, caret: int) { CodeEditing.select(root.slot, anchor, caret); }
+    public function jump(offset: int) {
+        CodeEditing.select(root.slot, offset, offset);
+        editor.focus-editor();
     }
+    public function copy-all() { CodeEditing.copy-all(root.slot); }
 
-    // Measure with the same font as the input, including the font's native line spacing.
-    one-line := Text {
-        visible: false;
-        text: "M";
-        font-family: CodeEditing.monospace-family;
-        font-size: 14px;
+    init => {
+        root.taken = CodeEditing.edits[root.slot];
+        root.load();
+        if root.jump-offset >= 0 { root.jump(root.jump-offset); }
     }
-    two-lines := Text {
-        visible: false;
-        text: "M\nM";
-        font-family: CodeEditing.monospace-family;
-        font-size: 14px;
-    }
-    Timer {
-        interval: 500ms;
-        running: root.coloring && input.has-focus && !root.read-only;
-        triggered => { root.caret-visible = !root.caret-visible; }
-    }
+    changed text => { root.load(); }
+    changed syntax-kind => { root.load(); }
+    changed read-only => { root.load(); }
+    changed spaces => { root.load(); }
+    changed jump-offset => { if root.jump-offset >= 0 { root.jump(root.jump-offset); } }
+    // For edits that did not come through the editor's own events.
+    changed edit-count => { root.sync(); }
 
-    Rectangle {
+    editor := HostedEditor {
         x: 1px;
-        y: 8px;
-        width: root.gutter-width;
-        height: view.visible-height;
+        y: 1px;
+        width: parent.width - 2px;
+        height: parent.height - 2px;
         clip: true;
-        numbers := Text {
+        slot: root.slot;
+        wrap: !root.code-mode;
+        line-numbers: root.body-kind != 0;
+        font-family: CodeEditing.monospace-family;
+        custom-menu: true;
+        after-input => { root.sync(); }
+        context-menu(x, y) => { menu.show({ x: x, y: y }); }
+        menu := ContextMenuArea {
             x: 0px;
-            y: view.content-y;
-            width: parent.width - 8px;
-            text: root.body-kind == 0 ? "" : CodeEditing.line-numbers(root.text);
-            font-family: CodeEditing.monospace-family;
-            font-size: 14px;
-            horizontal-alignment: right;
-            color: Palette.foreground.with-alpha(0.5);
-            accessible-role: none;
-        }
-    }
-
-    ContextMenuArea {
-        Menu {
-            MenuItem { title: @tr("Cut"); enabled: !root.read-only; activated => { input.cut(); } }
-            MenuItem { title: @tr("Copy"); activated => { input.copy(); } }
-            MenuItem { title: @tr("Paste"); enabled: !root.read-only; activated => { input.paste(); } }
-            MenuItem { title: @tr("Select All"); activated => { input.select-all(); } }
-            if root.body-kind == 3: MenuItem {
-                title: @tr("Toggle Comment (Ctrl+/)");
-                enabled: !root.read-only;
-                activated => { root.toggle-comment(); input.focus(); }
-            }
-        }
-        view := ScrollView {
-            x: 8px + root.gutter-width;
-            y: 8px;
-            width: max(0px, parent.width - 16px - root.gutter-width);
-            height: parent.height - 16px;
-            content-width: !root.code-mode ? self.visible-width : max(self.visible-width, input.preferred-width + 2px);
-            content-height: max(self.visible-height, input.preferred-height);
-
-            if root.coloring: Rectangle {
-                x: 0px;
-                y: 0px;
-                width: input.width;
-                height: input.height;
-                for offset in min(root.visible-lines, max(0, root.colored.lines.length - root.first-line)): Rectangle {
-                    property <ColorLine> line: root.colored.lines[root.first-line + offset];
-                    x: 0px;
-                    y: (root.first-line + offset) * root.line-height;
-                    width: parent.width;
-                    height: one-line.preferred-height;
-                    HorizontalLayout {
-                        alignment: start;
-                        spacing: 0px;
-                        for run in parent.line.runs: Text {
-                            text: run.text;
-                            font-family: CodeEditing.monospace-family;
-                            font-size: 14px;
-                            horizontal-stretch: 0;
-                            // VS Code Dark+ / Light+ token colors (native UI colors stay in Palette).
-                            // https://github.com/microsoft/vscode/tree/main/extensions/theme-defaults/themes
-                            color: run.kind == 1 ? (Family.dark ? #ce9178 : #a31515) // JSON string
-                                : run.kind == 2 ? (Family.dark ? #b5cea8 : #098658) // Number
-                                : run.kind == 3 ? (Family.dark ? #569cd6 : #800000) // XML tag
-                                : run.kind == 4 ? (Family.dark ? #6a9955 : #008000) // Comment
-                                : run.kind == 5 ? (Family.dark ? #f44747 : #cd3131) // Invalid
-                                : run.kind == 6 ? (Family.dark ? #9cdcfe : #0451a5) // JSON key
-                                : run.kind == 7 ? (Family.dark ? #569cd6 : #0000ff) // Boolean/null
-                                : run.kind == 8 ? (Family.dark ? #9cdcfe : #e50000) // XML attribute
-                                : run.kind == 9 ? (Family.dark ? #ce9178 : #0000ff) // XML string
-                                : Palette.foreground;
-                            accessible-role: none;
-                        }
-                    }
+            y: 0px;
+            width: 0px;
+            height: 0px;
+            Menu {
+                MenuItem { title: @tr("Cut"); enabled: !root.read-only; activated => { editor.shortcut("x", false); } }
+                MenuItem { title: @tr("Copy"); activated => { editor.shortcut("c", false); } }
+                MenuItem { title: @tr("Paste"); enabled: !root.read-only; activated => { editor.shortcut("v", false); } }
+                MenuItem { title: @tr("Select All"); activated => { editor.shortcut("a", false); } }
+                if root.body-kind == 3: MenuItem {
+                    title: @tr("Toggle Comment (Ctrl+/)");
+                    enabled: !root.read-only;
+                    activated => { editor.shortcut("/", false); }
                 }
             }
-            input := TextInput {
-                x: 0px;
-                y: 0px;
-                single-line: false;
-                read-only: root.read-only;
-                wrap: root.code-mode ? no-wrap : word-wrap;
-                font-family: root.code-mode ? CodeEditing.monospace-family : "";
-                font-size: root.code-mode ? 14px : 0px;
-                color: root.coloring ? transparent : Palette.foreground;
-                selection-background-color: Palette.selection-background;
-                selection-foreground-color: Palette.selection-foreground;
-                page-height: view.visible-height;
-                // The ScrollView of the widget takes care of this.
-                accessible-role: none;
-
-                changed has-focus => {
-                    root.caret-visible = true;
-                    root.tab-navigation = false;
-                    if !self.has-focus { root.can-undo = false; list.dismiss(); }
-                }
-
-                edited => {
-                    root.tab-navigation = false;
-                    root.can-undo = false;
-                    if root.tracked && root.text != root.last-text {
-                        if !root.pasting {
-                            let caret = VarAssist.caret(self.text, root.last-text);
-                            CodeEditing.undo-push(root.highlight-slot, root.last-text, caret, caret);
-                        }
-                        root.pasting = false;
-                        root.last-text = self.text;
-                    }
-                    root.edited(self.text);
-                    if root.var-assist { list.update(self.text, self.cursor-position-byte-offset, false); }
-                }
-
-                key-pressed(event) => {
-                    if root.read-only { return reject; }
-                    if root.var-assist && list.handle(event) { return accept; }
-                    // Keep keyboard focus navigation available when both Tab directions edit text.
-                    if event.text == Key.Escape { root.tab-navigation = true; return accept; }
-                    if event.text == Key.Tab && root.tab-navigation { return reject; }
-                    if root.tracked && event.modifiers.control && !event.modifiers.shift && (event.text == "z" || event.text == "\u{1a}") {
-                        let prev = CodeEditing.undo-pop(root.highlight-slot);
-                        if prev.anchor >= 0 {
-                            root.last-text = prev.text;
-                            self.text = prev.text;
-                            self.set-selection-offsets(prev.anchor, prev.caret);
-                            root.edited(self.text);
-                        }
-                        return accept;
-                    }
-                    if root.can-undo && event.modifiers.control && !event.modifiers.shift && (event.text == "z" || event.text == "\u{1a}") {
-                        root.can-undo = false;
-                        self.text = root.undo-text;
-                        self.set-selection-offsets(root.undo-anchor, root.undo-caret);
-                        root.edited(self.text);
-                        return accept;
-                    }
-                    // No Shift check: some layouts type `/` with Shift.
-                    if root.body-kind == 3 && event.modifiers.control && !event.modifiers.alt && (event.text == "/" || event.text == "\u{1f}") {
-                        root.toggle-comment();
-                        return accept;
-                    }
-                    if root.var-assist && event.modifiers.control && event.text == " " {
-                        list.update(self.text, self.cursor-position-byte-offset, true);
-                        return accept;
-                    }
-                    if root.body-kind != 0 && ((event.modifiers.control && !event.modifiers.alt && (event.text == "v" || event.text == "\u{16}")) || (event.modifiers.shift && event.text == Key.Insert)) {
-                        if root.tracked {
-                            CodeEditing.undo-push(root.highlight-slot, self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset);
-                            root.pasting = true;
-                        }
-                        self.paste();
-                        return accept;
-                    }
-                    if root.body-kind != 0 && event.text == Key.Return && !event.modifiers.control && !event.modifiers.alt && !event.modifiers.meta {
-                        root.apply(CodeEditing.enter(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset, root.body-kind));
-                        return accept;
-                    }
-                    if event.text == Key.Tab && !event.modifiers.control && !event.modifiers.alt {
-                        root.apply(CodeEditing.indent(self.text, self.anchor-position-byte-offset, self.cursor-position-byte-offset, event.modifiers.shift));
-                        return accept;
-                    }
-                    return reject;
-                }
-
-                // Keeps the cursor in view, as the standard TextEdit does.
-                cursor-position-changed(cpos) => {
-                    root.caret-visible = true;
-                    root.cx = cpos.x;
-                    root.cy = cpos.y;
-                    if (cpos.x + view.content-x < 0px) {
-                        view.content-x = min(0px, max(view.visible-width - self.width, -cpos.x));
-                    } else if (cpos.x + view.content-x > view.visible-width) {
-                        view.content-x = min(0px, max(view.visible-width - self.width, view.visible-width - cpos.x));
-                    }
-                    if (cpos.y + view.content-y < 0px) {
-                        view.content-y = min(0px, view.visible-height - cpos.y - 20px, max(view.visible-height - self.height, -cpos.y));
-                    } else if (cpos.y + view.content-y > view.visible-height - 20px) {
-                        view.content-y = min(0px, max(view.visible-height - self.height, view.visible-height - cpos.y - 20px));
-                    }
-                }
-            }
-            // On Linux the native caret inherits the transparent text color.
-            if root.coloring && input.has-focus && !root.read-only && root.caret-visible
-                && input.anchor-position-byte-offset == input.cursor-position-byte-offset: Rectangle {
-                x: root.cx;
-                y: root.cy;
-                width: 1px;
-                height: one-line.preferred-height;
-                background: Palette.foreground;
-            }
-        }
-    }
-
-    // Under the line the cursor is on, kept inside the editor.
-    list := VarList {
-        x: max(root.gutter-width, min(root.cx + view.content-x + 8px + root.gutter-width, root.width - self.width));
-        y: min(root.cy + view.content-y + 8px + 22px, root.height - self.height);
-        names: root.var-names;
-        opened => { input.focus(); }
-        picked(name) => {
-            let c = input.cursor-position-byte-offset;
-            let after = VarAssist.insert-caret(input.text, c, name);
-            root.undo-text = input.text;
-            if root.tracked { CodeEditing.undo-push(root.highlight-slot, input.text, c, c); }
-            input.text = VarAssist.insert(input.text, c, name);
-            root.last-text = input.text;
-            root.undo-caret = VarAssist.caret(input.text, root.undo-text);
-            root.undo-anchor = root.undo-caret;
-            root.can-undo = !root.tracked;
-            input.set-selection-offsets(after, after);
-            root.edited(input.text);
         }
     }
 }

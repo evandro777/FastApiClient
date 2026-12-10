@@ -1,9 +1,10 @@
 use super::*;
 use slint::platform::{EventLoopProxy, Platform, WindowAdapter, software_renderer::MinimalSoftwareWindow};
 use std::rc::Rc;
+use std::time::Duration;
 
 #[test]
-fn response_limits_invalid_documents_and_manual_colors() {
+fn response_limits_and_invalid_documents() {
     for source in ["<name> Ana </name>", "<n> </n>", "<n>\n </n>"] {
         assert_eq!(response_display(source, 4, false), (source.into(), 0));
     }
@@ -44,10 +45,6 @@ fn response_limits_invalid_documents_and_manual_colors() {
     let (display, notice) = response_display(&source, 3, false);
     assert_eq!(notice, 0);
     assert!(display.len() > MAX_BODY);
-    let syntaxes = SyntaxSet::load_defaults_newlines();
-    let lines = colors(&display, 3, MANUAL_OUTPUT_LIMIT, &syntaxes, &theme()).unwrap();
-    assert!(lines.iter().flatten().any(|run| run.kind == 1));
-    assert!(colors(&display, 3, AUTO_TEXT_LIMIT, &syntaxes, &theme()).is_none());
     let xml = format!("{}<leaf/>{}", "<r>".repeat(1500), "</r>".repeat(1500));
     assert_eq!(response_display(&xml, 4, false), (String::new(), 2));
     let depth = 1445;
@@ -102,7 +99,6 @@ fn response_modes_cache_preference_and_stale_publications() {
     assert_eq!(ui.get_response_mode(), 0);
     assert_eq!(ui.get_response_body(), source);
     assert!(!ui.get_response_processing());
-    assert!(ui.global::<CodeEditing>().get_response().source.is_empty());
 
     let publish = || {
         publications
@@ -119,7 +115,6 @@ fn response_modes_cache_preference_and_stale_publications() {
     assert_eq!(ui.get_response_mode(), 1);
     assert_eq!(ui.get_response_pretty(), source);
     assert_eq!(ui.get_response_notice(), 1);
-    assert_eq!(ui.global::<CodeEditing>().get_response().source, source);
     choose(0);
     choose(1);
     assert!(!ui.get_response_processing(), "cached toggle scheduled work");

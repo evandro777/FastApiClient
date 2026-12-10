@@ -75,7 +75,7 @@ pub fn load(ui: &Main, c: &Ctx) {
         state.set_check_owner(id.into());
         state.set_text(text.as_str().into());
         // Undo must not bring in another project's contract.
-        ui.global::<crate::CodeEditing>().invoke_undo_clear(3);
+        ui.global::<crate::CodeEditing>().invoke_reset(3);
         check(ui, text, Duration::ZERO);
     }
     if state.get_view() == 1 {
@@ -787,7 +787,7 @@ fn change(ui: &Main, c: &Ctx, f: impl FnOnce(&mut Project) -> Result<(), EditErr
             state.set_draft(draft);
             if state.get_text() != text.as_str() {
                 state.set_text(text.as_str().into());
-                ui.global::<crate::CodeEditing>().invoke_undo_clear(3);
+                ui.global::<crate::CodeEditing>().invoke_reset(3);
             }
             check(ui, text, Duration::from_millis(300));
             true

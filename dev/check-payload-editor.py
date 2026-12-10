@@ -102,7 +102,7 @@ try:
     start_app()
     indented = "\n".join("    " + line for line in source.split("\n"))
     keys("Tab")
-    assert copied() == indented[4:], repr(copied())
+    assert copied() == indented, repr(copied())
     keys("ctrl+z")
     assert copied() == source, "Undo did not restore original selection"
     keys("Tab", "ctrl+a")
@@ -113,7 +113,7 @@ try:
     keys("ctrl+z", "ctrl+a")
     assert copied() == indented, "Unindent undo failed"
     keys("shift+Tab", "ctrl+End", "ctrl+shift+Home", "Tab")
-    assert copied() == indented[4:], "Reversed selection was not preserved"
+    assert copied() == indented, "Tab over a reversed selection"
     keys("ctrl+z")
     assert copied() == source
     keys("Escape")
@@ -125,9 +125,9 @@ try:
     run("xdotool", "type", "--clearmodifiers", "--delay", "40", "{{ho")
     time.sleep(0.2)
     keys("Return", "ctrl+a")
-    assert copied() == "{{host}}", "Variable completion failed"
+    assert copied() == "{{host}}", f"Variable completion failed: {copied()!r}"
     keys("ctrl+z", "ctrl+a")
-    assert copied() == "{{ho", "Variable completion undo failed"
+    assert copied() == "{{ho}}", f"Variable completion undo failed: {copied()!r}"  # braces close by themselves
     keys("Escape")  # dismiss suggestions before the paste checks
     keys("ctrl+a")
     paste("a\nb")

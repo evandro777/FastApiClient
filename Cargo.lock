@@ -609,6 +609,25 @@ dependencies = [
 ]
 
 [[package]]
+name = "code-edit"
+version = "0.4.0"
+dependencies = [
+ "roxmltree",
+ "serde_json",
+ "syntect",
+ "unicode-linebreak",
+ "unicode-width",
+]
+
+[[package]]
+name = "code-edit-slint"
+version = "0.4.0"
+dependencies = [
+ "code-edit",
+ "slint",
+]
+
+[[package]]
 name = "codespan-reporting"
 version = "0.13.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -1112,13 +1131,13 @@ dependencies = [
 name = "fastapiclient"
 version = "0.3.2"
 dependencies = [
+ "code-edit-slint",
  "fastapiclient-core",
  "rfd",
  "roxmltree",
  "serde_json",
  "slint",
  "slint-build",
- "syntect",
  "x11rb",
 ]
 
@@ -1127,6 +1146,7 @@ name = "fastapiclient-core"
 version = "0.3.2"
 dependencies = [
  "chrono",
+ "code-edit",
  "enumset",
  "jsonschema",
  "pulldown-cmark",

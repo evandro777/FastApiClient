@@ -431,13 +431,13 @@ component EndpointFields inherits ScrollView {
 component FragmentEditor inherits VerticalLayout {
     in property <string> pointer: ContractState.pointer;
     spacing: 6px;
-    changed pointer => { fragment.text = ContractState.fragment; CodeEditing.undo-clear(4); }
+    changed pointer => { fragment.text = ContractState.fragment; CodeEditing.reset(4); }
     fragment := CodeEdit {
         min-height: 96px;
         text: ContractState.fragment;
         body-kind: 1;
         syntax-kind: 0;
-        highlight-slot: 4;
+        slot: 4;
     }
     HorizontalLayout {
         alignment: start;
@@ -602,7 +602,7 @@ component ContractSplit inherits Rectangle {
         text <=> ContractState.text;
         body-kind: 1;
         syntax-kind: 0;
-        highlight-slot: 3;
+        slot: 3;
         jump-offset: ContractState.jump-offset;
         edited(value) => { ContractState.edited(value); }
     }

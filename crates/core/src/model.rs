@@ -2,6 +2,7 @@
 //! older version keep loading when a field is added.
 use std::sync::atomic::{AtomicU32, Ordering};
 
+use code_edit::format::json_without_comments;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
@@ -198,50 +199,6 @@ impl Environment {
         };
         String::from_utf8(out).unwrap_or_default()
     }
-}
-
-/// Masks comments rather than deleting them, so parser locations still refer to the text. `Err` is the offset of an
-/// unfinished `/*`.
-pub fn json_without_comments(text: &str) -> Result<String, usize> {
-    let bytes = text.as_bytes();
-    let mut out = bytes.to_vec();
-    let (mut i, mut quoted) = (0, false);
-    while i < bytes.len() {
-        if quoted {
-            match bytes[i] {
-                b'\\' => i += 1,
-                b'"' => quoted = false,
-                _ => {}
-            }
-        } else if bytes[i] == b'"' {
-            quoted = true;
-        } else if bytes[i..].starts_with(b"//") || bytes[i..].starts_with(b"/*") {
-            let start = i;
-            let block = bytes[i + 1] == b'*';
-            i += 2;
-            if block {
-                while i < bytes.len() && !bytes[i..].starts_with(b"*/") {
-                    i += 1;
-                }
-                if i == bytes.len() {
-                    return Err(start);
-                }
-                i += 2;
-            } else {
-                while i < bytes.len() && bytes[i] != b'\n' {
-                    i += 1;
-                }
-            }
-            for byte in &mut out[start..i] {
-                if !matches!(*byte, b'\n' | b'\r') {
-                    *byte = b' ';
-                }
-            }
-            continue;
-        }
-        i += 1;
-    }
-    Ok(String::from_utf8(out).expect("comments were replaced with ASCII whitespace"))
 }
 
 #[derive(Serialize, Deserialize, Clone, PartialEq, Debug, Default)]

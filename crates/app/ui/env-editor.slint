@@ -74,7 +74,7 @@ export component EnvEditor inherits Rectangle {
                 }
                 if root.names.length > 0: CodeEdit {
                     body-kind: 3;
-                    highlight-slot: 2;
+                    slot: 2;
                     text <=> root.text;
                     edited(t) => { root.dirty = true; root.edited(t); }
                 }

@@ -255,7 +255,7 @@ fn start(ui: &Main, c: &Ctx) {
         },
     );
     editor::load(ui, &c.tables, &c.methods, Node::Request(request));
-    ui.global::<CodeEditing>().invoke_undo_clear(0);
+    ui.global::<CodeEditing>().invoke_reset(0);
     c.openapi_session.borrow_mut().draft = Some(Draft {
         project,
         responses: Arc::default(),

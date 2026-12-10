@@ -48,7 +48,7 @@ def check_dialog(page, title, marker, env):
         assert any(row["text"] == marker for row in rows), f"Missing {page} dialog"
         if page in ("menu", "about", "manage", "promote", "delete-operation"):
             if page == "menu":
-                combo = next(row for row in rows if row["text"] == "Light")
+                combo = next(row for row in rows if row["text"].endswith("ight"))  # OCR drops the L
                 click(int(combo["left"]) + int(combo["width"]) // 2, int(combo["top"]) + int(combo["height"]) // 2)
                 assert any(row["text"] == "Dark" for row in words("popup")), "Appearance list did not open"
                 run("xdotool", "key", "--clearmodifiers", "Escape")

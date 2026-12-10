@@ -1,6 +1,6 @@
 import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 import { AlertIcon, CloseButton, FilterBar, GhostButton, LabeledIconButton, SearchBox,StepButton, TabBar, TabItem } from "controls.slint";
-import { CodeEdit, CodeEditing, CodeChange, ColorRun, ColorLine, ColoredText } from "code-edit.slint";
+import { CodeEdit, CodeEditing } from "code-edit.slint";
 import { EnvEditor } from "env-editor.slint";
 import { ContractState, ContractView, Diagnostic, DiagnosticGroup, EndpointLink, FieldRow } from "contract.slint";
 import { StepDialog, StepState } from "step.slint";
@@ -15,7 +15,8 @@ import { AboutCard } from "about.slint";
 import { VarAssist, VarLineEdit } from "var-popup.slint";
 import { Divider } from "divider.slint";
 
-export { CodeEditing, CodeChange, ColorRun, ColorLine, ColoredText, ExportRow, KeyValueRow, TreeRow, VarAssist }
+export { EditorHost, EditorView, KeyReply, Span, SelRect, GutterRow } from "@code-edit/host.slint";
+export { CodeEditing, ExportRow, KeyValueRow, TreeRow, VarAssist }
 
 export struct Validation { kind: int, detail: string, character: string, line: int, column: int }
 
@@ -441,7 +442,7 @@ export component Main inherits Window {
     in-out property <bool> about-open: false;
     in-out property <bool> menu-open: false; // the Preferences dialog
     in-out property <bool> auto-beautify: true;
-    in-out property <int> indent-spaces: 4;
+    in-out property <int> indent-spaces <=> CodeEditing.indent-spaces;
     in-out property <float> sidebar-width: 300;
     in-out property <float> request-split: 0.5;
     in-out property <float> source-findings-height: 150;
@@ -1224,9 +1225,8 @@ export component Main inherits Window {
                                     Button { text: @tr("Format"); clicked => { body-editor.format-body(); } }
                                 }
                                 body-editor := CodeEdit {
+                                    slot: 0;
                                     body-kind: root.body-type;
-                                    var-assist: true;
-                                    var-names: root.var-names;
                                     text <=> root.body-text;
                                 }
                                 Text {
@@ -1424,7 +1424,7 @@ export component Main inherits Window {
                                 Rectangle { horizontal-stretch: 1; }
                                 GhostButton {
                                     text: @tr("Copy");
-                                    clicked => { response-text.select-all(); response-text.copy(); }
+                                    clicked => { response-text.copy-all(); }
                                 }
                                 GhostButton {
                                     text: @tr("Open in editor");
@@ -1494,6 +1494,7 @@ export component Main inherits Window {
                             response-text := CodeEdit {
                                 // Extra header rows must leave room to read and select the response.
                                 min-height: 100px;
+                                slot: 1;
                                 read-only: true;
                                 syntax-kind: root.has-response && root.response-tab == 0 && root.response-mode == 1 && root.response-ready ? root.response-kind : 0;
                                 text: panel.shown;
