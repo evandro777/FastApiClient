@@ -44,6 +44,48 @@ fn json(value: &Value) -> String {
     serde_json::to_string_pretty(value).unwrap_or_else(|_| "null".into())
 }
 
+const STYLE: &str = r#"
+:root { color-scheme: light dark; --canvas:#f3f6fa; --surface:#fff; --ink:#1d2b3e; --muted:#52657a; --line:#d7e1eb; --code:#eef3f8; --link:#155e9a; --warn:#8a3b00; }
+@media (prefers-color-scheme:dark) { :root { --canvas:#111d2a; --surface:#192a3a; --ink:#e5edf5; --muted:#afc0d0; --line:#354b5e; --code:#10202e; --link:#8fc9f5; --warn:#ffc080; } }
+* { box-sizing:border-box; }
+html { scroll-behavior:smooth; }
+body { margin:0 auto; max-width:1500px; padding:0 2rem 4rem; background:var(--canvas); color:var(--ink); font:16px/1.6 system-ui,sans-serif; overflow-wrap:anywhere; }
+header { padding:3rem 0 2rem; max-width:80ch; }
+h1 { font-size:clamp(2rem,4vw,3rem); line-height:1.15; letter-spacing:-.035em; margin:0 0 .5rem; }
+h2 { font-size:1.35rem; letter-spacing:-.02em; }
+h3 { font-size:1.15rem; }
+h4 { margin-bottom:.5rem; }
+header > p, .meta { color:var(--muted); }
+a { color:var(--link); }
+a:focus-visible, summary:focus-visible { outline:3px solid var(--link); outline-offset:3px; }
+nav { border-bottom:1px solid var(--line); padding:0 0 1.5rem; }
+nav h2 { margin-top:0; }
+nav ul { list-style:none; padding:0; margin:0; }
+nav > ul > li { color:var(--muted); font-weight:700; margin:1.2rem 0; }
+nav li li { margin:.25rem 0; font-weight:400; }
+nav a { display:block; padding:.45rem .5rem; border-radius:6px; text-decoration:none; color:var(--ink); font-size:.875rem; }
+nav a:hover { background:var(--code); }
+nav a code { font-size:.9em; }
+main { min-width:0; }
+article, main > section { background:var(--surface); border:1px solid var(--line); border-radius:10px; padding:1.5rem 2rem; margin:1.25rem 0; min-width:0; scroll-margin-top:1rem; }
+article h3 { margin:0 0 1rem; display:flex; align-items:baseline; gap:.75rem; flex-wrap:wrap; }
+article > div { max-width:80ch; }
+article p { margin:.75rem 0; }
+code, pre { font-family:ui-monospace,monospace; }
+pre { white-space:pre-wrap; overflow-wrap:anywhere; overflow:auto; background:var(--code); padding:1rem; border-radius:6px; font-size:.875rem; }
+details { border-top:1px solid var(--line); padding:.75rem 0; }
+summary { cursor:pointer; font-weight:600; }
+details[open] summary { margin-bottom:.5rem; }
+.method { display:inline-block; min-width:4.25rem; padding:.18rem .4rem; border-radius:4px; font-size:.75rem; line-height:1.5; font-weight:750; text-align:center; background:#dceafa; color:#164e7a; }
+.method-post { background:#dcf3e8; color:#145d3d; } .method-put, .method-patch { background:#fff0ce; color:#704a00; } .method-delete { background:#fae0e0; color:#8c2929; }
+.warning { color:var(--warn); }
+table { display:block; max-width:100%; overflow:auto; border-collapse:collapse; } th, td { padding:.5rem; border:1px solid var(--line); text-align:left; }
+@media (min-width:900px) { body { display:grid; grid-template-columns:19rem minmax(0,1fr); column-gap:3rem; } header { grid-column:1/-1; } nav { border:0; position:sticky; top:1.5rem; align-self:start; max-height:calc(100vh - 3rem); overflow:auto; } }
+@media (max-width:600px) { body { padding:0 1rem 2rem; } header { padding:2rem 0 1rem; } article, main > section { padding:1.25rem; } }
+@media (prefers-reduced-motion:reduce) { html { scroll-behavior:auto; } }
+@media print { body { display:block; background:white; color:black; } nav { position:static; max-height:none; } article, main > section { break-inside:avoid; } }
+"#;
+
 pub(crate) fn refs(value: &Value, found: &mut Vec<String>) {
     match value {
         Value::Object(object) => {
@@ -155,8 +197,9 @@ pub fn render(document: &Value) -> String {
         html.push_str(&format!("<li>{}<ul>", escape(tag)));
         for (id, _, path, method, summary, _, _, _) in operations.iter().filter(|o| o.1.contains(tag)) {
             html.push_str(&format!(
-                "<li><a href=\"#{}\"><span class=\"method\">{}</span> <code>{}</code> {}</a></li>",
+                "<li><a href=\"#{}\"><span class=\"method method-{}\">{}</span> <code>{}</code> {}</a></li>",
                 id,
+                method,
                 escape(&method.to_ascii_uppercase()),
                 escape(path),
                 escape(summary)
@@ -173,7 +216,7 @@ pub fn render(document: &Value) -> String {
     html.push_str(&section("Info extensions", extensions(info).as_ref()));
 
     for (id, tags, path, method, summary, inherited_parameters, path_servers, operation) in operations {
-        html.push_str(&format!("<article id=\"{}\"><h3><span class=\"method\">{}</span> <code>{}</code></h3><p><strong>{}</strong> · {}</p>", id, escape(&method.to_ascii_uppercase()), escape(&path), escape(&summary), escape(&tags.join(", "))));
+        html.push_str(&format!("<article id=\"{}\"><h3><span class=\"method method-{}\">{}</span> <code>{}</code></h3><p><strong>{}</strong></p><p class=\"meta\">{}</p>", id, method, escape(&method.to_ascii_uppercase()), escape(&path), escape(&summary), escape(&tags.join(", "))));
         if let Some(operation_id) = operation.get("operationId").and_then(Value::as_str) {
             html.push_str(&format!("<p>Operation ID: <code>{}</code></p>", escape(operation_id)));
         }
@@ -198,7 +241,7 @@ pub fn render(document: &Value) -> String {
             html.push_str("<h4>Parameters</h4>");
             for parameter in parameters {
                 html.push_str(&format!(
-                    "<details><summary><code>{}</code> · {}{}</summary><pre>{}</pre></details>",
+                    "<details><summary><code>{}</code> · {}{} <span class=\"meta\">{}</span></summary><pre>{}</pre></details>",
                     escape(parameter.get("name").and_then(Value::as_str).unwrap_or("Parameter")),
                     escape(parameter.get("in").and_then(Value::as_str).unwrap_or("")),
                     if parameter.get("required").and_then(Value::as_bool) == Some(true) {
@@ -206,6 +249,7 @@ pub fn render(document: &Value) -> String {
                     } else {
                         ""
                     },
+                    escape(parameter.pointer("/schema/type").and_then(Value::as_str).unwrap_or("")),
                     escape(&json(&parameter))
                 ));
             }
@@ -218,7 +262,20 @@ pub fn render(document: &Value) -> String {
                 .or(path_servers)
                 .or_else(|| document.get("servers")),
         ));
-        html.push_str(&section("Responses", operation.get("responses")));
+        if let Some(responses) = operation.get("responses").and_then(Value::as_object) {
+            html.push_str("<h4>Responses</h4>");
+            for (status, response) in responses {
+                let description = response.get("description").and_then(Value::as_str).unwrap_or("");
+                let media = response
+                    .get("content")
+                    .and_then(Value::as_object)
+                    .map(|content| content.keys().cloned().collect::<Vec<_>>().join(", "))
+                    .unwrap_or_default();
+                html.push_str(&format!("<details><summary><code>{}</code> {} <span class=\"meta\">{}</span></summary><pre>{}</pre></details>", escape(status), escape(description), escape(&media), escape(&json(response))));
+            }
+        } else {
+            html.push_str(&section("Responses", operation.get("responses")));
+        }
         // The same fallback as the in-app docs: an operation without its own requirement has the API's.
         html.push_str(&section(
             "Security",
@@ -279,7 +336,7 @@ pub fn render(document: &Value) -> String {
         html.push_str("</ul></section>");
     }
     html.push_str("</main></body></html>");
-    html
+    html.replacen("</style>", &format!("{STYLE}</style>"), 1)
 }
 
 #[cfg(test)]
@@ -360,5 +417,17 @@ mod tests {
         assert!(html.contains("<strong>all pets</strong>"));
         assert!(!html.contains("<script"));
         assert!(!html.contains("<a href=\"https://"));
+    }
+
+    #[test]
+    fn operation_navigation_and_response_details_remain_safe() {
+        let doc = json!({"info":{}, "paths":{"/long":{"parameters":[{"name":"q","in":"query","schema":{"type":"integer"}}],"get":{"tags":["One","Two"],"parameters":[{"name":"q","in":"query","schema":{"type":"string"}}],"responses":{"200":{"description":"<unsafe>","content":{"application/json":{}}}}}}}});
+        let html = render(&doc);
+        assert_eq!(html.matches("<article id=\"op-0\"").count(), 1);
+        assert_eq!(html.matches("href=\"#op-0\"").count(), 2);
+        assert!(html.contains("application/json") && html.contains("&lt;unsafe&gt;"));
+        assert!(!html.contains("integer"));
+        assert!(html.contains("string"));
+        assert!(super::render_draft(&json!({})).contains("DRAFT"));
     }
 }
