@@ -214,7 +214,7 @@ fn export_contract(ui: &Main, c: &Ctx, dir: &Path, format: i32) {
         for project in &selected {
             match contract::blocker(project) {
                 Some(Blocker::Draft) => return report(ui, 25, &project.name),
-                Some(Blocker::Errors(_)) => return report(ui, 26, &project.name),
+                Some(Blocker::UnsupportedVersion) => return report(ui, 26, &project.name),
                 None => {}
             }
         }

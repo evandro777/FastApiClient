@@ -34,6 +34,7 @@ mod fixtures;
 mod highlight;
 mod history;
 mod instance;
+mod openapi_session;
 mod payload;
 mod sending;
 mod step_view;
@@ -76,6 +77,7 @@ struct Ctx {
     send_state: Arc<std::sync::Mutex<SendState>>,
     view_key: Arc<std::sync::Mutex<Option<RequestKey>>>,
     cache_epochs: Arc<std::sync::Mutex<HashMap<String, Arc<AtomicU64>>>>,
+    openapi_session: Rc<RefCell<openapi_session::Session>>,
 }
 
 /// One `org.gnome.desktop.interface` value from the desktop's settings portal, as gdbus prints it (`(<<'Yaru'>>,)`).
@@ -182,6 +184,7 @@ fn main() {
     ui.set_indent_spaces(i32::from(settings.indent_spaces));
     ui.set_sidebar_width(settings.sidebar_width);
     ui.set_request_split(settings.request_split);
+    ui.set_source_findings_height(settings.source_findings_height);
     ui.set_color_scheme_index(theme_index(&settings.theme));
     if fixture_run && let Ok(theme) = std::env::var("FASTAPICLIENT_THEME") {
         ui.set_color_scheme_index(theme_index(&theme));
@@ -205,6 +208,7 @@ fn main() {
         send_state: Arc::default(),
         view_key: Arc::default(),
         cache_epochs: Arc::default(),
+        openapi_session: Rc::default(),
     };
     ui.set_tree_rows(c.tree.clone().into());
     ui.set_export_rows(c.export_rows.clone().into());
@@ -299,8 +303,8 @@ fn main() {
         }
         Ok("prompt") if fixture_run => fixtures::prompt(&ui),
         Ok(
-            p @ ("design" | "source" | "source-syntax" | "source-errors" | "reconcile" | "docs-draft" | "attach"
-            | "promote" | "delete-operation"),
+            p @ ("design" | "source" | "source-clean" | "source-syntax" | "source-errors" | "reconcile" | "docs-draft"
+            | "attach" | "promote" | "delete-operation" | "problems" | "draft-try" | "authorize"),
         ) if fixture_run => {
             fixtures::contract(&ui, p, fixture_mode.unwrap_or(1) as u8);
         }
@@ -493,6 +497,24 @@ fn save(ui: &Main, app: &mut App, project: usize) -> bool {
 
 /// Copies the editor into the selected node and saves its project if that changed anything.
 fn flush(ui: &Main, c: &Ctx) {
+    let changed_draft = {
+        let mut session = c.openapi_session.borrow_mut();
+        session.draft.as_mut().and_then(|draft| {
+            editor::store(ui, &c.tables, &c.methods, Node::Request(&mut draft.project.requests[0]))
+                .then(|| draft.project.id.clone())
+        })
+    };
+    if ui.get_testing_draft() {
+        if let Some(id) = changed_draft {
+            invalidate_project_responses(c, &id);
+            if let Some(draft) = &c.openapi_session.borrow().draft {
+                draft.responses.remove_project(&id);
+            }
+            render_request_view(ui, c);
+        }
+        retry_saves(ui, &mut c.app.borrow_mut(), store::save);
+        return;
+    }
     let mut app = c.app.borrow_mut();
     let selected = app.ws.sel;
     let changed = app
@@ -530,6 +552,20 @@ fn node_changed(ui: &Main, c: &Ctx, app: &mut App, sel: Sel) {
 /// The Body tab's "Fill from contract". Unsaved editor text is stored first, so only an empty body is replaced.
 fn fill_body(ui: &Main, c: &Ctx) {
     flush(ui, c);
+    if ui.get_testing_draft() {
+        let body = {
+            let mut session = c.openapi_session.borrow_mut();
+            let Some(draft) = session.draft.as_mut() else { return };
+            let request = &mut draft.project.requests[0];
+            if request.body != Body::None || !openapi::fill_body(draft.project.openapi.as_ref().unwrap(), request) {
+                return;
+            }
+            request.body.clone()
+        };
+        editor::load_body(ui, &c.tables, &body);
+        show_readiness(ui, c);
+        return;
+    }
     {
         let mut app = c.app.borrow_mut();
         let Some(sel) = app.ws.sel else { return };
@@ -685,6 +721,12 @@ fn index(i: Option<usize>) -> i32 {
 
 /// Rebuilds the sidebar and selection properties; with `reload`, also restores the selected request's response.
 fn refresh(ui: &Main, c: &Ctx, reload: bool) {
+    if reload {
+        openapi_session::finish(ui, c);
+        openapi_session::close_prompts(ui);
+    } else if ui.get_testing_draft() {
+        return;
+    }
     let mut app = c.app.borrow_mut();
     let project_id = app
         .ws
@@ -716,6 +758,19 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
         })
         .collect();
     let operation = app.ws.operation().map(str::to_owned);
+    ui.set_operation_has_case(operation.as_deref().is_some_and(|pointer| {
+        app.ws
+            .sel
+            .and_then(|sel| app.ws.projects.get(sel.project))
+            .is_some_and(|project| {
+                project
+                    .requests
+                    .iter()
+                    .chain(project.folders.iter().flat_map(|folder| &folder.requests))
+                    .any(|request| request.openapi_operation.as_deref() == Some(pointer))
+            })
+    }));
+    let endpoint = openapi_session::pointer(&app.ws);
     let kind = app
         .ws
         .sel
@@ -728,12 +783,12 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
             .and_then(|p| p.openapi.as_ref());
         let (mut method, mut path, mut blocks) = (String::new(), String::new(), vec![]);
         let (mut summary, mut description) = (String::new(), "");
-        if let Some((document, pointer)) = document.zip(operation.as_deref())
+        if let Some((document, pointer)) = document.zip(endpoint)
             && let Some(o) = openapi::operations(document).into_iter().find(|o| o.pointer == pointer)
         {
             (method, path) = (o.method.to_ascii_uppercase(), o.path.to_owned());
             description = o.value.get("description").and_then(Value::as_str).unwrap_or("");
-            for (section, text) in openapi::docs(document, pointer) {
+            for (section, text) in operation.iter().flat_map(|_| openapi::docs(document, pointer)) {
                 if section == 0 {
                     summary = text;
                 } else {
@@ -768,6 +823,7 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
     };
     ui.set_openapi_api_title(info("/info/title").into());
     ui.set_openapi_api_version(info("/info/version").into());
+    ui.set_openapi_operation_count(openapi.map_or(0, |doc| openapi::operations(doc).len() as i32));
     let bound = app.ws.sel.zip(selected_project).and_then(|(sel, project)| {
         let requests = match sel.folder {
             Some(folder) => project.folders.get(folder).map(|f| &f.requests),
@@ -800,13 +856,20 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
         ui.set_tab(tab);
     }
     refresh_envs(ui, &app.ws);
-    ui.set_project_options(list(app.ws.project_names()));
+    let tr = ui.global::<Tr>();
+    ui.set_project_options(list(app.ws.projects.iter().map(|project| {
+        tr.invoke_project_label(project.name.as_str().into(), project.openapi.is_some())
+    })));
     ui.set_project_index(app.ws.sel.map_or(0, |s| s.project as i32));
     ui.set_tree_selected(rows.iter().position(|r| r.selected).map_or(-1, |i| i as i32));
     drop(app);
     sync_tree(&c.tree, rows);
+    openapi_session::refresh_controls(ui, c);
     if reload {
         reset_request_view(ui, c);
+        if ui.global::<ContractState>().get_view() == 0 {
+            contract_view::focus_selection(ui, c);
+        }
         contract_view::load(ui, c);
     }
 }
@@ -893,21 +956,51 @@ fn reset_request_view(ui: &Main, c: &Ctx) {
 /// selected one: doing this for every tree row would cost on every click.
 fn show_readiness(ui: &Main, c: &Ctx) {
     let reasons = {
+        let session = c.openapi_session.borrow();
         let app = c.app.borrow();
-        app.ws.request_parts().and_then(|(project, folders, saved)| {
-            saved.openapi_operation.as_ref()?;
-            project.openapi.as_ref()?;
-            let mut request = saved.clone();
-            editor::store(ui, &c.tables, &c.methods, Node::Request(&mut request));
-            Some(openapi::readiness(project, &folders, &request))
-        })
+        session
+            .draft
+            .as_ref()
+            .map(|draft| (&draft.project, vec![], &draft.project.requests[0]))
+            .or_else(|| app.ws.request_parts())
+            .and_then(|(project, folders, saved)| {
+                saved.openapi_operation.as_ref()?;
+                project.openapi.as_ref()?;
+                let mut request = saved.clone();
+                editor::store(ui, &c.tables, &c.methods, Node::Request(&mut request));
+                session.configure(
+                    openapi_session::draft_owner(&session, project),
+                    project,
+                    &folders,
+                    &mut request,
+                );
+                ui.set_effective_url(request.url.as_str().into());
+                Some(openapi::readiness(project, &folders, &request))
+            })
     };
     let Some(reasons) = reasons else {
         ui.set_case_state(-1);
         ui.set_case_reasons("".into());
+        ui.set_query_issues(list(std::iter::empty::<String>()));
         return;
     };
     let (state, lines) = readiness_lines(ui, &reasons);
+    let tr = ui.global::<Tr>();
+    if reasons.iter().any(|reason| matches!(reason, Reason::QueryArray(_))) {
+        ui.set_query_issues(list(c.tables[0].iter().map(|row| {
+            if row.enabled
+                && reasons
+                    .iter()
+                    .any(|reason| matches!(reason, Reason::QueryArray(name) if name == row.key.as_str()))
+            {
+                tr.invoke_case_reason(12, row.key)
+            } else {
+                "".into()
+            }
+        })));
+    } else {
+        ui.set_query_issues(list(std::iter::empty::<String>()));
+    }
     ui.set_case_state(state);
     ui.set_case_reasons(lines.into());
 }
@@ -931,6 +1024,7 @@ fn readiness_lines(ui: &Main, reasons: &[Reason]) -> (i32, String) {
                 Reason::HeaderValue(name) => (9, name.as_str()),
                 Reason::ClientCertificate => (10, ""),
                 Reason::Variable(name) => (11, name.as_str()),
+                Reason::QueryArray(name) => (12, name.as_str()),
             };
             tr.invoke_case_reason(kind, name.into()).into()
         })
@@ -966,7 +1060,13 @@ fn render_request_view(ui: &Main, c: &Ctx) {
     let (key, any_active) = {
         let app = c.app.borrow();
         let state = c.send_state.lock().unwrap();
-        let key = app.ws.sel.and_then(|sel| request_key(&app, sel));
+        let key = c
+            .openapi_session
+            .borrow()
+            .draft
+            .as_ref()
+            .map(openapi_session::Draft::key)
+            .or_else(|| app.ws.sel.and_then(|sel| request_key(&app, sel)));
         (key, !state.sends.is_empty())
     };
     *c.view_key.lock().unwrap() = key.clone();
@@ -1199,7 +1299,11 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
             ui.global::<ContractState>().set_view(0);
             {
                 let app = c.app.borrow();
-                if operation.is_none() && app.ws.operation().is_none() && app.ws.sel == Some(sel) {
+                if !ui.get_testing_draft()
+                    && operation.is_none()
+                    && app.ws.operation().is_none()
+                    && app.ws.sel == Some(sel)
+                {
                     return;
                 }
             }
@@ -1467,6 +1571,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
         move |name| contract_view::rename(&weak.unwrap(), &c, &name)
     });
     contract_view::wire(ui, c);
+    openapi_session::wire(ui, c);
     step_view::wire(ui, c);
     ui.on_delete_selected({
         let (weak, c) = (ui.as_weak(), c.clone());
@@ -1734,32 +1839,36 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
         let (weak, c) = (ui.as_weak(), c.clone());
         move || {
             let ui = weak.unwrap();
-            let (mut project, mut request, selection) = {
+            let session = c.openapi_session.borrow();
+            let (mut project, mut request, key) = {
                 let app = c.app.borrow();
-                let Some((project, _, request)) = app.ws.request_parts() else {
-                    return;
-                };
-                let Some(selection) = app.ws.sel else {
-                    return;
-                };
-                (project.clone(), request.clone(), selection)
+                if let Some(draft) = &session.draft {
+                    (draft.project.clone(), draft.project.requests[0].clone(), draft.key())
+                } else {
+                    let Some((project, _, request)) = app.ws.request_parts() else {
+                        return;
+                    };
+                    let Some(key) = app.ws.sel.and_then(|sel| request_key(&app, sel)) else {
+                        return;
+                    };
+                    (project.clone(), request.clone(), key)
+                }
             };
             editor::store(&ui, &c.tables, &c.methods, Node::Request(&mut request));
-            let Some(request_index) = selection.request else {
-                return;
-            };
-            let target = match selection.folder {
-                Some(folder_index) => project
-                    .folders
-                    .get_mut(folder_index)
-                    .and_then(|folder| folder.requests.get_mut(request_index)),
-                None => project.requests.get_mut(request_index),
-            };
-            let Some(target) = target else {
-                return;
-            };
-            *target = request.clone();
-            let preview = http::preview_url(&project, &request, &c.responses);
+            let requests = key
+                .folder
+                .map_or(&mut project.requests, |i| &mut project.folders[i].requests);
+            requests[key.request] = request.clone();
+            let folders = key.folder.map_or_else(Vec::new, |index| project.folder_chain(index));
+            let folders: Vec<_> = folders.into_iter().map(|i| &project.folders[i]).collect();
+            session.configure(
+                openapi_session::draft_owner(&session, &project),
+                &project,
+                &folders,
+                &mut request,
+            );
+            let cache = session.draft.as_ref().map_or(&c.responses, |draft| &draft.responses);
+            let preview = http::preview_url(&project, &request, cache);
             ui.set_url_preview(preview.url.into());
             ui.set_url_preview_missing(preview.missing.join(", ").into());
             ui.set_url_preview_open(true);
@@ -1769,24 +1878,52 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
         let (weak, c) = (ui.as_weak(), c.clone());
         move || {
             let ui = weak.unwrap();
-            if ui.get_sending() {
+            if ui.get_sending() || ui.global::<ContractState>().get_view() != 0 {
                 return;
             }
             flush(&ui, &c);
             let job = {
+                let session = c.openapi_session.borrow();
                 let app = c.app.borrow();
-                app.ws.sel.and_then(|sel| {
-                    let key = request_key(&app, sel)?;
-                    let (project, folders, request) = app.ws.request_parts()?;
+                if let Some(draft) = &session.draft {
+                    let project = &draft.project;
+                    let mut request = project.requests[0].clone();
+                    let remote = session.configure(
+                        openapi_session::draft_owner(&session, project),
+                        project,
+                        &[],
+                        &mut request,
+                    );
                     Some((
-                        key,
+                        draft.key(),
                         project.clone(),
-                        folders.into_iter().cloned().collect::<Vec<Folder>>(),
-                        request.clone(),
+                        vec![],
+                        request,
+                        draft.responses.clone(),
+                        remote,
+                        true,
                     ))
-                })
+                } else {
+                    app.ws.sel.and_then(|sel| {
+                        let key = request_key(&app, sel)?;
+                        let (project, folders, saved) = app.ws.request_parts()?;
+                        let mut request = saved.clone();
+                        let remote = session.configure(&project.id, project, &folders, &mut request);
+                        // Dependency refreshes use the saved definition and its own credentials.
+                        let cache_response = request == *saved;
+                        Some((
+                            key,
+                            project.clone(),
+                            folders.into_iter().cloned().collect::<Vec<Folder>>(),
+                            request,
+                            c.responses.clone(),
+                            remote,
+                            cache_response,
+                        ))
+                    })
+                }
             };
-            let Some((key, project, folders, request)) = job else {
+            let Some((key, project, folders, request, responses, remote, cache_for_chaining)) = job else {
                 return;
             };
             // It was about the response this Send replaces.
@@ -1820,10 +1957,9 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                 );
                 (serial, context, context_generation, cancel)
             };
-            let (weak, view_generation, responses, dialogs, state, view_key) = (
+            let (weak, view_generation, dialogs, state, view_key) = (
                 weak.clone(),
                 c.generation.clone(),
-                c.responses.clone(),
                 c.dialogs.clone(),
                 c.send_state.clone(),
                 c.view_key.clone(),
@@ -1932,11 +2068,11 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                         missing,
                     );
                     responses.invalidate(&project, &request.name)?;
-                    http::send_cancellable(prepared, &cancel)
+                    http::send_cancellable_at_remote(prepared, &cancel, remote.as_deref())
                 })
                 .inspect(|r| {
                     // Names can repeat: only the request `$response` would fetch may own the cached value.
-                    if project.owns_response_name(&request) {
+                    if cache_for_chaining && project.owns_response_name(&request) {
                         responses.store(&project, &request.name, r);
                     }
                 });
@@ -1978,10 +2114,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
         let (weak, c) = (ui.as_weak(), c.clone());
         move || {
             let Some(ui) = weak.upgrade() else { return };
-            let key = {
-                let app = c.app.borrow();
-                app.ws.sel.and_then(|sel| request_key(&app, sel))
-            };
+            let key = c.view_key.lock().unwrap().clone();
             let send = key
                 .as_ref()
                 .and_then(|key| c.send_state.lock().unwrap().sends.remove(key));
@@ -2123,6 +2256,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                     settings.indent_spaces = if ui.get_indent_spaces() == 2 { 2 } else { 4 };
                     settings.sidebar_width = ui.get_sidebar_width();
                     settings.request_split = ui.get_request_split();
+                    settings.source_findings_height = ui.get_source_findings_height();
                     settings.theme = THEMES
                         .get(ui.get_color_scheme_index() as usize)
                         .copied()

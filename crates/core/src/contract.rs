@@ -3,6 +3,7 @@
 use enumset::EnumSet;
 use roas::validation::{Options, Validate};
 use serde_json::Value;
+use std::collections::BTreeSet;
 
 use crate::{
     model::{KeyValue, Project, Request},
@@ -43,11 +44,29 @@ pub fn parse(text: &str) -> Result<(Value, &'static str), String> {
     }
 }
 
-/// `errors` block Apply and publication; `warnings` do not.
+/// Findings used for validation display and publication checks. Apply eligibility is tracked separately.
 #[derive(Default, Debug)]
 pub struct Report {
     pub errors: Vec<String>,
     pub warnings: Vec<String>,
+    pub infos: Vec<String>,
+    pub findings: Vec<Finding>,
+    pub apply_blocked: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+pub enum Severity {
+    Error,
+    Warning,
+    Info,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Finding {
+    pub rule_id: String,
+    pub path: String,
+    pub message: String,
+    pub severity: Severity,
 }
 
 pub fn validate(document: &Value) -> Report {
@@ -70,6 +89,7 @@ pub fn validate(document: &Value) -> Report {
         | Options::IgnoreNonUniqOperationIDs
         | Options::IgnoreUnknownFields;
     let version = document.get("openapi").and_then(Value::as_str).unwrap_or("");
+    let supported = supported_version(document);
     let findings = if version.starts_with("3.0.") {
         check::<roas::v3_0::spec::Spec>(document, lenient)
     } else if version.starts_with("3.1.") {
@@ -80,12 +100,39 @@ pub fn validate(document: &Value) -> Report {
     match findings {
         Ok((errors, mut warnings)) => {
             warnings.retain(|w| !errors.contains(w));
-            Report { errors, warnings }
+            let findings = errors
+                .iter()
+                .map(|finding| Finding {
+                    rule_id: String::new(),
+                    path: finding.path.clone(),
+                    message: finding.message.clone(),
+                    severity: Severity::Error,
+                })
+                .chain(warnings.iter().map(|finding| Finding {
+                    rule_id: String::new(),
+                    path: finding.path.clone(),
+                    message: finding.message.clone(),
+                    severity: Severity::Warning,
+                }))
+                .collect();
+            let mut report = report_from_findings(findings, false);
+            report.findings.extend(spectral_findings(document));
+            report_from_findings(report.findings, false)
         }
-        Err(error) => Report {
-            errors: vec![error],
-            warnings: vec![],
-        },
+        Err(error) => report_from_findings(
+            vec![Finding {
+                rule_id: if version.starts_with("3.0.") || version.starts_with("3.1.") {
+                    "oas-structure"
+                } else {
+                    "oas-version"
+                }
+                .into(),
+                path: "#/openapi".into(),
+                message: error,
+                severity: Severity::Error,
+            }],
+            !supported,
+        ),
     }
 }
 
@@ -104,7 +151,22 @@ pub fn diagnose(text: &str) -> Result<Report, String> {
     };
     // Only to locate an error: reading the text directly also trips on numbers `modest` would have rounded.
     if let Some(error) = position.filter(|_| !report.errors.is_empty()) {
-        report.errors = vec![error];
+        report.findings.retain(|finding| finding.rule_id != "oas-structure");
+        report.findings.push(Finding {
+            rule_id: "oas-structure".into(),
+            path: String::new(),
+            message: error,
+            severity: Severity::Error,
+        });
+        let apply_blocked = report.apply_blocked;
+        report = report_from_findings(report.findings, apply_blocked);
+    } else if report.findings.is_empty() && !report.errors.is_empty() {
+        report.findings = vec![Finding {
+            rule_id: "oas-structure".into(),
+            path: "#".into(),
+            message: report.errors[0].clone(),
+            severity: Severity::Error,
+        }];
     }
     Ok(report)
 }
@@ -114,6 +176,361 @@ fn unreadable<S: serde::de::DeserializeOwned>(text: &str, format: &str) -> Optio
         serde_json::from_str::<S>(text).err().map(|e| e.to_string())
     } else {
         serde_yaml_ng::from_str::<S>(text).err().map(|e| e.to_string())
+    }
+}
+
+fn supported_version(document: &Value) -> bool {
+    document
+        .get("openapi")
+        .and_then(Value::as_str)
+        .is_some_and(|version| version.starts_with("3.0.") || version.starts_with("3.1."))
+}
+
+fn report_from_findings(findings: Vec<Finding>, apply_blocked: bool) -> Report {
+    let mut report = Report {
+        findings,
+        apply_blocked,
+        ..Report::default()
+    };
+    for finding in &report.findings {
+        let message = if finding.rule_id.is_empty() {
+            finding.message.clone()
+        } else {
+            format!("{}: {}", finding.rule_id, finding.message)
+        };
+        let display = if finding.path.is_empty() {
+            message
+        } else {
+            format!("{}: {}", finding.path, message)
+        };
+        match finding.severity {
+            Severity::Error => report.errors.push(display),
+            Severity::Warning => report.warnings.push(display),
+            Severity::Info => report.infos.push(display),
+        }
+    }
+    report
+}
+
+fn pointer(parts: &[String]) -> String {
+    if parts.is_empty() {
+        return "#".into();
+    }
+    format!(
+        "#{}",
+        parts
+            .iter()
+            .map(|part| format!("/{}", escape(part)))
+            .collect::<String>()
+    )
+}
+
+fn spectral_findings(document: &Value) -> Vec<Finding> {
+    let mut findings = vec![];
+    if document.pointer("/info/contact").is_none() {
+        findings.push(Finding {
+            rule_id: "info-contact".into(),
+            path: "#/info/contact".into(),
+            message: "Info object should contain a contact object.".into(),
+            severity: Severity::Warning,
+        });
+    }
+    if let Some(paths) = document.get("paths").and_then(Value::as_object) {
+        for (route, path_item) in paths {
+            visit_path_item(path_item, &["paths".into(), route.clone()], &mut findings);
+        }
+    }
+    if let Some(webhooks) = document.get("webhooks").and_then(Value::as_object) {
+        for (name, path_item) in webhooks {
+            visit_path_item(path_item, &["webhooks".into(), name.clone()], &mut findings);
+        }
+    }
+    if let Some(items) = document.pointer("/components/pathItems").and_then(Value::as_object) {
+        for (name, path_item) in items {
+            visit_path_item(
+                path_item,
+                &["components".into(), "pathItems".into(), name.clone()],
+                &mut findings,
+            );
+        }
+    }
+    media_example_findings(document, &mut findings);
+    findings
+}
+
+fn media_example_findings(document: &Value, findings: &mut Vec<Finding>) {
+    fn visit(
+        value: &Value,
+        parts: &mut Vec<String>,
+        root: &Value,
+        findings: &mut Vec<Finding>,
+        version31: bool,
+        checked: &mut usize,
+    ) {
+        match value {
+            Value::Object(object) => {
+                if let Some(content) = object.get("content").and_then(Value::as_object) {
+                    for (media, media_type) in content {
+                        let Some(schema) = media_type.get("schema") else {
+                            continue;
+                        };
+                        let mut media_path = parts.clone();
+                        media_path.extend(["content".into(), media.clone()]);
+                        let mut examples = vec![];
+                        if let Some(example) = media_type.get("example") {
+                            examples.push(("example".to_string(), example.clone()));
+                        }
+                        if let Some(entries) = media_type.get("examples").and_then(Value::as_object) {
+                            for (name, entry) in entries {
+                                if let Some(value) = entry.get("value") {
+                                    examples.push((name.clone(), value.clone()));
+                                } else if let Some(reference) = entry.get("$ref").and_then(Value::as_str) {
+                                    if let Some(value) =
+                                        local_pointer(root, reference).and_then(|example| example.get("value"))
+                                    {
+                                        examples.push((name.clone(), value.clone()));
+                                    } else {
+                                        let mut at = media_path.clone();
+                                        at.extend(["examples".into(), name.clone()]);
+                                        findings.push(Finding {
+                                            rule_id: "oas3-valid-media-example".into(),
+                                            path: pointer(&at),
+                                            message: "Example could not be checked because its reference could not be resolved locally.".into(),
+                                            severity: Severity::Info,
+                                        });
+                                    }
+                                } else if entry.get("externalValue").is_some() {
+                                    let mut at = media_path.clone();
+                                    at.extend(["examples".into(), name.clone()]);
+                                    findings.push(Finding { rule_id: "oas3-valid-media-example".into(), path: pointer(&at), message: "Example could not be checked because it uses an external or unresolved reference.".into(), severity: Severity::Info });
+                                }
+                            }
+                        }
+                        for (name, sample) in examples {
+                            *checked += 1;
+                            if *checked > 200 {
+                                if *checked == 201 {
+                                    findings.push(Finding {
+                                        rule_id: "oas3-valid-media-example".into(),
+                                        path: pointer(&media_path),
+                                        message: "Stopped after checking 200 media examples.".into(),
+                                        severity: Severity::Info,
+                                    });
+                                }
+                                break;
+                            }
+                            if schema_has_external_refs(schema, root) {
+                                let mut at = media_path.clone();
+                                at.extend(["examples".into(), name]);
+                                findings.push(Finding {
+                                    rule_id: "oas3-valid-media-example".into(),
+                                    path: pointer(&at),
+                                    message:
+                                        "Example could not be checked because its schema uses an external reference."
+                                            .into(),
+                                    severity: Severity::Info,
+                                });
+                                continue;
+                            }
+                            let mut schema_root = root.clone();
+                            if !version31 {
+                                make_30_nullable(&mut schema_root);
+                            }
+                            let Some(root_obj) = schema_root.as_object_mut() else {
+                                continue;
+                            };
+                            root_obj.insert("allOf".into(), Value::Array(vec![schema.clone()]));
+                            if version31 {
+                                root_obj.insert(
+                                    "$schema".into(),
+                                    Value::String("https://json-schema.org/draft/2020-12/schema".into()),
+                                );
+                            } else {
+                                root_obj.insert(
+                                    "$schema".into(),
+                                    Value::String("http://json-schema.org/draft-04/schema#".into()),
+                                );
+                            }
+                            let validator = if version31 {
+                                jsonschema::draft202012::options().offline().build(&schema_root)
+                            } else {
+                                jsonschema::draft4::options().offline().build(&schema_root)
+                            };
+                            let result = match validator {
+                                Ok(validator) => validator.iter_errors(&sample).next().map(|e| e.to_string()),
+                                Err(error) => {
+                                    let mut at = media_path.clone();
+                                    at.extend(["examples".into(), name.clone()]);
+                                    findings.push(Finding {
+                                        rule_id: "oas3-valid-media-example".into(),
+                                        path: pointer(&at),
+                                        message: format!("Example could not be checked: {error}"),
+                                        severity: Severity::Info,
+                                    });
+                                    None
+                                }
+                            };
+                            if let Some(error) = result {
+                                let mut at = media_path.clone();
+                                if media_type.get("examples").is_some() {
+                                    at.extend(["examples".into(), name]);
+                                } else {
+                                    at.push("example".into());
+                                }
+                                findings.push(Finding {
+                                    rule_id: "oas3-valid-media-example".into(),
+                                    path: pointer(&at),
+                                    message: format!("Example does not match its schema: {error}"),
+                                    severity: Severity::Error,
+                                });
+                            }
+                        }
+                    }
+                }
+                for (key, child) in object {
+                    parts.push(key.clone());
+                    visit(child, parts, root, findings, version31, checked);
+                    parts.pop();
+                }
+            }
+            Value::Array(items) => {
+                for (index, child) in items.iter().enumerate() {
+                    parts.push(index.to_string());
+                    visit(child, parts, root, findings, version31, checked);
+                    parts.pop();
+                }
+            }
+            _ => {}
+        }
+    }
+    let mut checked = 0;
+    let version31 = document
+        .get("openapi")
+        .and_then(Value::as_str)
+        .is_some_and(|v| v.starts_with("3.1."));
+    visit(document, &mut vec![], document, findings, version31, &mut checked);
+}
+
+fn local_pointer<'a>(root: &'a Value, reference: &str) -> Option<&'a Value> {
+    let pointer = reference.strip_prefix('#')?;
+    if pointer.is_empty() {
+        Some(root)
+    } else {
+        root.pointer(pointer)
+    }
+}
+
+fn schema_has_external_refs(schema: &Value, root: &Value) -> bool {
+    fn visit(value: &Value, root: &Value, references: &mut BTreeSet<String>, budget: &mut usize) -> bool {
+        if *budget == 0 {
+            return true;
+        }
+        *budget -= 1;
+        match value {
+            Value::Object(object) => {
+                if let Some(reference) = object.get("$ref").and_then(Value::as_str) {
+                    if !reference.starts_with('#') {
+                        return true;
+                    }
+                    if references.insert(reference.into())
+                        && let Some(target) = local_pointer(root, reference)
+                        && visit(target, root, references, budget)
+                    {
+                        return true;
+                    }
+                }
+                object.values().any(|child| visit(child, root, references, budget))
+            }
+            Value::Array(items) => items.iter().any(|child| visit(child, root, references, budget)),
+            _ => false,
+        }
+    }
+    visit(schema, root, &mut BTreeSet::new(), &mut 20_000)
+}
+
+fn make_30_nullable(value: &mut Value) {
+    match value {
+        Value::Object(object) => {
+            if object.get("nullable").and_then(Value::as_bool) == Some(true) {
+                if let Some(Value::String(kind)) = object.get("type") {
+                    let kinds = vec![Value::String(kind.clone()), Value::String("null".into())];
+                    object.insert("type".into(), Value::Array(kinds));
+                } else if let Some(Value::Array(kinds)) = object.get_mut("type")
+                    && !kinds.iter().any(|kind| kind == "null")
+                {
+                    kinds.push(Value::String("null".into()));
+                }
+            }
+            for child in object.values_mut() {
+                make_30_nullable(child);
+            }
+        }
+        Value::Array(items) => {
+            for child in items {
+                make_30_nullable(child);
+            }
+        }
+        _ => {}
+    }
+}
+
+fn visit_path_item(item: &Value, base: &[String], findings: &mut Vec<Finding>) {
+    let Some(operations) = item.as_object() else { return };
+    for (method, operation) in operations {
+        if !matches!(
+            method.as_str(),
+            "get" | "put" | "post" | "delete" | "options" | "head" | "patch" | "trace"
+        ) {
+            continue;
+        }
+        let mut path = base.to_vec();
+        path.push(method.clone());
+        let obj = operation.as_object();
+        for (key, rule, message) in [
+            (
+                "operationId",
+                "operation-operationId",
+                "Operation must have an operationId.",
+            ),
+            (
+                "description",
+                "operation-description",
+                "Operation description must be present and non-empty.",
+            ),
+        ] {
+            let absent = obj
+                .and_then(|o| o.get(key))
+                .and_then(Value::as_str)
+                .is_none_or(|s| s.trim().is_empty());
+            if absent {
+                let mut at = path.clone();
+                at.push(key.into());
+                findings.push(Finding {
+                    rule_id: rule.into(),
+                    path: pointer(&at),
+                    message: message.into(),
+                    severity: Severity::Warning,
+                });
+            }
+        }
+        let has_success = obj
+            .and_then(|o| o.get("responses"))
+            .and_then(Value::as_object)
+            .is_some_and(|responses| {
+                responses.keys().any(|key| {
+                    key == "2XX" || key == "3XX" || key.parse::<u16>().is_ok_and(|n| (200..400).contains(&n))
+                })
+            });
+        if !has_success {
+            let mut at = path;
+            at.push("responses".into());
+            findings.push(Finding {
+                rule_id: "operation-success-response".into(),
+                path: pointer(&at),
+                message: "Operation must define at least one 2xx or 3xx response.".into(),
+                severity: Severity::Warning,
+            });
+        }
     }
 }
 
@@ -131,16 +548,21 @@ fn modest(value: &Value) -> Value {
 }
 
 /// The validator's model is for diagnostics only: the stored contract stays the generic value.
-fn check<S>(document: &Value, lenient: EnumSet<Options>) -> Result<(Vec<String>, Vec<String>), String>
+fn check<S>(
+    document: &Value,
+    lenient: EnumSet<Options>,
+) -> Result<
+    (
+        Vec<roas::validation::ValidationError>,
+        Vec<roas::validation::ValidationError>,
+    ),
+    String,
+>
 where
     S: serde::de::DeserializeOwned + Validate,
 {
     let spec: S = serde_json::from_value(modest(document)).map_err(|e| e.to_string())?;
-    let run = |options| {
-        spec.validate(options, None)
-            .err()
-            .map_or(vec![], |e| e.errors.iter().map(ToString::to_string).collect())
-    };
+    let run = |options| spec.validate(options, None).err().map_or(vec![], |e| e.errors);
     // External references stay accepted in both passes; they have their own notice.
     Ok((run(lenient), run(Options::IgnoreExternalReferences.into())))
 }
@@ -171,15 +593,16 @@ fn moved_values(request: &Request, names: &[String]) -> Vec<KeyValue> {
 #[derive(Debug, PartialEq, Eq)]
 pub enum Blocker {
     Draft,
-    Errors(usize),
+    UnsupportedVersion,
 }
 
 pub fn blocker(project: &Project) -> Option<Blocker> {
     if project.openapi_draft.is_some() {
         return Some(Blocker::Draft);
     }
-    let errors = validate(project.openapi.as_ref()?).errors.len();
-    (errors > 0).then_some(Blocker::Errors(errors))
+    validate(project.openapi.as_ref()?)
+        .apply_blocked
+        .then_some(Blocker::UnsupportedVersion)
 }
 
 pub enum Edit {
@@ -259,6 +682,83 @@ pub fn edit(project: &mut Project, pointer: &str, edit: Edit) -> Result<(), Edit
     Ok(())
 }
 
+/// Add or replace a field without replacing its containing OpenAPI object.
+pub fn set_field(project: &mut Project, parent: &str, key: &str, value: Value) -> Result<(), EditError> {
+    let field = format!("{parent}/{}", escape(key));
+    let (document, _) = parse(&text(project)).map_err(|_| EditError::Unparsed)?;
+    if document.pointer(&field).is_some() {
+        edit(project, &field, Edit::Set(value))
+    } else {
+        edit(project, parent, Edit::Add(key.to_owned(), value))
+    }
+}
+
+pub fn valid_route(route: &str) -> bool {
+    route_parameters(route).is_some()
+}
+
+fn route_parameters(route: &str) -> Option<Vec<&str>> {
+    if !route.starts_with('/')
+        || route.contains(['?', '#', '\\'])
+        || route.chars().any(|c| c.is_control() || c.is_whitespace())
+    {
+        return None;
+    }
+    let mut parts = route.split('{');
+    if parts.next()?.contains('}') {
+        return None;
+    }
+    let mut names = Vec::new();
+    for part in parts {
+        let (name, tail) = part.split_once('}')?;
+        if name.contains('/') || tail.contains('}') || !openapi::safe_parameter_name(name) {
+            return None;
+        }
+        if !names.contains(&name) {
+            names.push(name);
+        }
+    }
+    Some(names)
+}
+
+pub fn add_endpoint(project: &mut Project, route: &str, method: &str) -> Result<String, EditError> {
+    let names = route_parameters(route).ok_or(EditError::Missing)?;
+    if !openapi::METHODS.contains(&method) {
+        return Err(EditError::Missing);
+    }
+    let (mut document, format) = parse(&text(project)).map_err(|_| EditError::Unparsed)?;
+    let paths = document
+        .as_object_mut()
+        .ok_or(EditError::Missing)?
+        .entry("paths")
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or(EditError::Missing)?;
+    let item = paths
+        .entry(route)
+        .or_insert_with(|| serde_json::json!({}))
+        .as_object_mut()
+        .ok_or(EditError::Missing)?;
+    if item.contains_key(method) {
+        return Err(EditError::Exists);
+    }
+    let mut operation = serde_json::json!({"responses": {"200": {"description": "OK"}}});
+    let parameters = names
+        .into_iter()
+        .map(|name| serde_json::json!({"name": name, "in": "path", "required": true, "schema": {"type": "string"}}))
+        .collect::<Vec<_>>();
+    if !parameters.is_empty() {
+        operation["parameters"] = Value::Array(parameters);
+    }
+    item.insert(method.to_owned(), operation);
+    project.openapi_draft = Some(openapi::write(&document, format).ok_or(EditError::Unparsed)?);
+    Ok(format!("/paths/{}/{method}", escape(route)))
+}
+
+pub fn draft_pointer(project: &Project, applied: &str) -> String {
+    follow(applied, &project.openapi_moves)
+}
+
 /// Where a bound operation went after the draft's renames and removals; "" once removed.
 fn follow(pointer: &str, moves: &[(String, String)]) -> String {
     moves.iter().fold(pointer.to_owned(), |at, (from, to)| {
@@ -296,6 +796,7 @@ fn shape(path: &str) -> String {
 #[derive(Debug, PartialEq, Eq)]
 pub enum ApplyError {
     Unparsed(String),
+    /// The document is valid JSON/YAML but uses an OpenAPI version this app cannot apply.
     Invalid(Vec<String>),
     /// Operations that have cases and are gone from the draft: (method and path, number of cases).
     Orphaned(Vec<(String, usize)>),
@@ -308,8 +809,8 @@ pub fn apply(project: &mut Project, unbind: bool) -> Result<(), ApplyError> {
         return Ok(());
     };
     let (new, format) = parse(&source).map_err(ApplyError::Unparsed)?;
-    let report = validate(&new);
-    if !report.errors.is_empty() {
+    if !supported_version(&new) {
+        let report = validate(&new);
         return Err(ApplyError::Invalid(report.errors));
     }
     let old = project.openapi.clone().unwrap_or_default();
@@ -426,6 +927,8 @@ mod tests {
         let semantic =
             diagnose(r#"{"openapi":"3.1.0","info":{"title":"T","version":"1"},"paths":{"/a/{id}":{"get":{}}}}"#);
         assert!(semantic.unwrap().errors[0].starts_with("#.paths"));
+        let unsupported = diagnose(r#"{"openapi":"2.0","info":{"title":"T","version":"1"},"paths":{}}"#).unwrap();
+        assert_eq!(unsupported.findings[0].path, "#/openapi");
     }
 
     fn project() -> Project {
@@ -445,6 +948,13 @@ mod tests {
         assert_eq!(edit(&mut p, "/info", Edit::Remove), Err(EditError::Unparsed));
         assert_eq!(p.openapi, committed);
         assert_eq!(p.execution_snapshot(), snapshot);
+        set_text(
+            &mut p,
+            r#"{"openapi":"2.0","info":{"title":"T","version":"1"},"paths":{}}"#,
+        );
+        assert!(diagnose(&text(&p)).unwrap().apply_blocked);
+        assert!(matches!(apply(&mut p, false), Err(ApplyError::Invalid(_))));
+        assert_eq!(p.openapi, committed);
         let saved: Project = serde_json::from_str(&serde_json::to_string(&p).unwrap()).unwrap();
         assert_eq!(saved.openapi_draft, p.openapi_draft);
         let shared = crate::exchange::export(&p, false);
@@ -452,6 +962,25 @@ mod tests {
         let original = p.openapi_source.clone();
         set_text(&mut p, &original);
         assert_eq!(p.openapi_draft, None, "typing the contract back is not a draft");
+    }
+
+    #[test]
+    fn supported_contracts_with_validation_errors_can_be_exported() {
+        let mut p = project();
+        let mut document = p.openapi.clone().unwrap();
+        document["info"].as_object_mut().unwrap().remove("title");
+        let source = serde_json::to_string(&document).unwrap();
+        set_text(&mut p, &source);
+
+        let report = diagnose(&source).unwrap();
+        assert!(!report.apply_blocked);
+        assert!(!report.errors.is_empty());
+        apply(&mut p, false).unwrap();
+        assert!(p.openapi.as_ref().unwrap()["info"].get("title").is_none());
+        assert_eq!(blocker(&p), None);
+
+        p.openapi.as_mut().unwrap()["openapi"] = json!("2.0");
+        assert_eq!(blocker(&p), Some(Blocker::UnsupportedVersion));
     }
 
     #[test]
@@ -463,12 +992,114 @@ mod tests {
         let report = validate(&document);
         assert_eq!(report.errors, Vec::<String>::new());
         assert!(!report.warnings.is_empty(), "an unused schema is only a warning");
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.severity == Severity::Warning
+                    && finding.path.contains("Unused")
+                    && finding.message.contains("unused"))
+        );
 
         document["info"]["title"] = "".into();
-        assert!(validate(&document).errors.iter().any(|e| e.contains("title")));
+        let report = validate(&document);
+        assert!(report.errors.iter().any(|e| e.contains("title")));
+        assert!(report.findings.iter().any(|finding| finding.severity == Severity::Error
+            && !finding.path.is_empty()
+            && !finding.message.is_empty()));
         document["openapi"] = "3.0.3".into();
         assert!(!validate(&document).errors.is_empty());
         assert!(!validate(&json!({"openapi": "2.0"})).errors.is_empty());
+    }
+
+    #[test]
+    fn spectral_rules_report_locations_and_example_schema_failures() {
+        let document = json!({
+            "openapi": "3.1.0", "info": {"title": "T", "version": "1"},
+            "paths": {"/pets": {"get": {"responses": {"default": {"description": "ok", "content": {
+                "application/json": {"schema": {"type": "integer"}, "example": "not an integer"}
+            }}}}}}
+        });
+        let report = validate(&document);
+        for rule in [
+            "info-contact",
+            "operation-operationId",
+            "operation-description",
+            "operation-success-response",
+        ] {
+            assert!(
+                report
+                    .findings
+                    .iter()
+                    .any(|finding| finding.rule_id == rule && finding.severity == Severity::Warning),
+                "missing {rule}"
+            );
+        }
+        assert!(
+            report
+                .findings
+                .iter()
+                .any(|finding| finding.rule_id == "oas3-valid-media-example" && finding.severity == Severity::Error)
+        );
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.contains("oas3-valid-media-example"))
+        );
+
+        let mut valid = document;
+        valid["info"]["contact"] = json!({"name": "API team"});
+        valid["paths"]["/pets"]["get"]["operationId"] = "getPets".into();
+        valid["paths"]["/pets"]["get"]["description"] = "List pets".into();
+        valid["paths"]["/pets"]["get"]["responses"]["200"] = json!({"description": "ok"});
+        valid["paths"]["/pets"]["get"]["responses"]["default"]["content"]["application/json"]["example"] = 42.into();
+        let report = validate(&valid);
+        assert!(report.errors.is_empty());
+        assert!(report.warnings.is_empty());
+    }
+
+    #[test]
+    fn example_validation_supports_local_schema_refs_and_never_fetches_external_refs() {
+        let local = json!({
+            "openapi": "3.1.0", "info": {"title": "T", "version": "1"}, "paths": {},
+            "components": {"schemas": {"Count": {"type": "integer", "minimum": 1}}},
+            "x-sample": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Count"}, "example": 0}}}
+        });
+        let report = validate(&local);
+        assert!(
+            report
+                .errors
+                .iter()
+                .any(|error| error.contains("oas3-valid-media-example"))
+        );
+        let external = json!({
+            "openapi": "3.1.0", "info": {"title": "T", "version": "1"}, "paths": {},
+            "x-sample": {"content": {"application/json": {"schema": {"$ref": "https://example.invalid/schema.json"}, "example": 0}}}
+        });
+        let report = validate(&external);
+        assert!(report.errors.is_empty());
+        assert!(report.infos.iter().any(|info| info.contains("could not be checked")));
+    }
+
+    #[test]
+    fn examples_resolve_local_example_objects_and_oas_30_nullable() {
+        let mut document = json!({
+            "openapi": "3.1.0", "info": {"title": "T", "version": "1"}, "paths": {},
+            "components": {"schemas": {"Maybe": {"type": "string"}}, "examples": {"Null": {"value": null}}},
+            "x-sample": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Maybe"}, "examples": {"n": {"$ref": "#/components/examples/Null"}}}}}
+        });
+        assert!(
+            validate(&document)
+                .errors
+                .iter()
+                .any(|error| error.contains("oas3-valid-media-example"))
+        );
+
+        document["openapi"] = "3.0.3".into();
+        document["components"]["schemas"]["Maybe"]["nullable"] = true.into();
+        let report = validate(&document);
+        assert!(report.errors.is_empty(), "{:#?}", report.errors);
     }
 
     #[test]
@@ -526,6 +1157,33 @@ mod tests {
         let moved = text(&p).replace("/a/{petId}", "/elsewhere/{petId}");
         set_text(&mut p, &moved);
         assert!(matches!(apply(&mut p, false), Err(ApplyError::Orphaned(_))));
+    }
+
+    #[test]
+    fn new_endpoints_seed_unique_path_parameters_from_embedded_segments() {
+        let (mut project, ..) = openapi::import(
+            r#"{"openapi":"3.1.0","info":{"title":"Test","version":"1"},"paths":{"/ping":{"get":{}}}}"#,
+        )
+        .unwrap();
+        let pointer = add_endpoint(&mut project, "/files/{name}.{ext}/{name}", "post").unwrap();
+        let (draft, _) = parse(project.openapi_draft.as_deref().unwrap()).unwrap();
+        let params = draft
+            .pointer(&format!("{pointer}/parameters"))
+            .unwrap()
+            .as_array()
+            .unwrap();
+        assert_eq!(
+            params.iter().map(|p| p["name"].as_str().unwrap()).collect::<Vec<_>>(),
+            ["name", "ext"]
+        );
+        assert!(params.iter().all(|p| p["required"] == true));
+        assert!(project.openapi.as_ref().unwrap().pointer(&pointer).is_none());
+        assert_eq!(
+            add_endpoint(&mut project, "/files/{name}.{ext}/{name}", "post"),
+            Err(EditError::Exists)
+        );
+        assert!(!valid_route("/files/{invalid"));
+        assert!(!valid_route("/files/invalid}"));
     }
 
     #[test]

@@ -81,7 +81,7 @@ fn read_auth(ui: &Main, current: &Auth) -> Auth {
     }
 }
 
-fn load_body(ui: &Main, t: &Tables, body: &Body) {
+pub fn load_body(ui: &Main, t: &Tables, body: &Body) {
     let (kind, text, file, form): (i32, &str, &str, &[KeyValue]) = match body {
         Body::None => (0, "", "", &[]),
         Body::FormData(kv) => (1, "", "", kv),

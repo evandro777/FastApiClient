@@ -1,4 +1,4 @@
-import { ComboBox, Palette, ScrollView } from "std-widgets.slint";
+import { Button, ComboBox, Palette, ScrollView } from "std-widgets.slint";
 import { Family } from "family.slint";
 import { CodeEditing } from "code-edit.slint";
 import { GhostButton, Icon, LabeledIconButton, MenuButton, SearchBox } from "controls.slint";
@@ -62,6 +62,13 @@ export component Sidebar inherits Rectangle {
     // First option is "no environment"; the index is the active one.
     in property <[string]> env-options;
     in-out property <int> env-active-index;
+    in property <bool> has-contract;
+    in property <[string]> remote-options;
+    in-out property <int> remote-index: -1;
+    in property <bool> authorized;
+    in property <bool> can-authorize;
+    callback remote-picked(int);
+    callback authorize();
     callback env-activated(int);
     callback manage-envs();
     callback send();
@@ -170,7 +177,7 @@ export component Sidebar inherits Rectangle {
                     }
                 }
             }
-            HorizontalLayout {
+            if !root.has-contract: HorizontalLayout {
                 spacing: 4px;
                 ComboBox {
                     horizontal-stretch: 1;
@@ -184,6 +191,25 @@ export component Sidebar inherits Rectangle {
                     label: @tr("Environments");
                     enabled: root.has-selection;
                     clicked => { root.manage-envs(); }
+                }
+            }
+            if root.has-contract: VerticalLayout {
+                spacing: 4px;
+                Text { text: @tr("Remote"); color: Family.muted; }
+                HorizontalLayout {
+                    spacing: 4px;
+                    ComboBox {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        model: root.remote-options;
+                        current-index <=> root.remote-index;
+                        selected(v) => { root.remote-picked(self.current-index); }
+                    }
+                    Button {
+                        text: root.authorized ? @tr("Authorized") : @tr("Authorize");
+                        enabled: root.can-authorize;
+                        clicked => { root.authorize(); }
+                    }
                 }
             }
             HorizontalLayout {

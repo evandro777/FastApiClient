@@ -36,6 +36,7 @@ export component CodeEdit inherits Rectangle {
     in property <int> body-kind;
     in property <bool> read-only: false;
     in property <int> syntax-kind: root.body-kind;
+    in property <int> jump-offset: -1;
     in property <int> highlight-slot: root.read-only ? 1 : root.body-kind == 0 ? -1 : 0;
     property <bool> code-mode: root.body-kind != 0 || root.syntax-kind != 0;
     property <ColoredText> colored: root.highlight-slot == 0 ? CodeEditing.request
@@ -59,8 +60,13 @@ export component CodeEdit inherits Rectangle {
         }
     }
     changed syntax-kind => { CodeEditing.highlight(root.text, root.syntax-kind, root.highlight-slot); }
-    init => { CodeEditing.highlight(root.text, root.syntax-kind, root.highlight-slot); root.last-text = root.text; }
+    init => {
+        CodeEditing.highlight(root.text, root.syntax-kind, root.highlight-slot);
+        root.last-text = root.text;
+        if root.jump-offset >= 0 { root.jump(root.jump-offset); }
+    }
     public function set-selection-offsets(anchor: int, caret: int) { input.set-selection-offsets(anchor, caret); }
+    public function jump(offset: int) { input.set-selection-offsets(offset, offset); input.focus(); }
     public function select-all() { input.select-all(); }
     public function copy() { input.copy(); }
     public function format-body() {
@@ -70,6 +76,7 @@ export component CodeEdit inherits Rectangle {
         }
         input.focus();
     }
+    changed jump-offset => { if root.jump-offset >= 0 { root.jump(root.jump-offset); } }
     property <length> gutter-width: root.body-kind == 0 ? 0px : numbers.preferred-width + 16px;
     // The text and cursor before the last pick, for Ctrl+Z (setting the text from code bypasses the widget's undo).
     property <string> undo-text;

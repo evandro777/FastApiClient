@@ -105,6 +105,20 @@ def geometry():
     return sidebar, max(lines), w, h
 
 
+def source_split_geometry():
+    path, im = shot()
+    w, h = im.size
+    sidebar = next(x for x in range(w) if im.getpixel((x, h - 1)) != im.getpixel((0, h - 1)))
+    x0, x1 = sidebar + 24, w - 16
+    background = im.getpixel((w - 1, h - 1))
+    lines = [y for y in range(h // 3, h - 32)
+             if im.getpixel((x0, y)) != background
+             and all(im.getpixel((x, y)) == im.getpixel((x0, y)) for x in range(x0, x1))]
+    assert lines, "Could not locate the Source findings divider"
+    line = max(lines, key=lambda y: sum(abs(a - b) for a, b in zip(im.getpixel((x0, y)), background)))
+    return sidebar, line, w, h
+
+
 def request_start():
     path, im = shot()
     words = list(csv.DictReader(io.StringIO(run("tesseract", str(path), "stdout", "--psm", "11", "tsv").stdout), delimiter="\t"))
@@ -118,6 +132,13 @@ def request_start():
 def click(x, y, count=1):
     run("xdotool", "mousemove", "--window", window, str(round(x)), str(round(y)), "click", "--repeat", str(count), "1")
     time.sleep(0.15)
+
+
+def click_text(target):
+    path, _ = shot()
+    words = list(csv.DictReader(io.StringIO(run("tesseract", str(path), "stdout", "--psm", "11", "tsv").stdout), delimiter="\t"))
+    word = next(word for word in words if word["text"] == target)
+    click(int(word["left"]) + int(word["width"]) / 2, int(word["top"]) + int(word["height"]) / 2)
 
 
 def key(*keys):
@@ -187,6 +208,31 @@ try:
     shot("panes-pointer-keyboard")
     stop()
 
+    # Source findings use the same pointer/keyboard divider and keep their preferred height through window resizing.
+    env["FASTAPICLIENT_FIXTURES"] = "many"
+    env["FASTAPICLIENT_PAGE"] = "source-errors"
+    settings.write_text('width = 1000\nheight = 700\ntheme = "light"\nsource_findings_height = 150\n')
+    start()
+    _, source_y, w, h = source_split_geometry()
+    drag(w / 2, source_y, 0, -40)
+    current_source_y = source_split_geometry()[1]
+    assert abs(current_source_y - source_y + 40) <= 1
+    key("Up")
+    assert abs(source_split_geometry()[1] - source_y + 48) <= 1
+    key("Down", "Return")
+    assert abs(source_split_geometry()[1] - source_y) <= 1
+    drag(w / 2, source_y, 0, -110)
+    preferred_y = source_split_geometry()[1]
+    assert preferred_y < source_y
+    run("xdotool", "windowsize", window, "900", "560")
+    small_y = source_split_geometry()[1]
+    assert small_y > 100, small_y
+    run("xdotool", "windowsize", window, str(w), str(h))
+    assert abs(source_split_geometry()[1] - preferred_y) <= 1
+    shot("panes-source-findings")
+    stop()
+    print("PASS: Source findings pointer/keyboard resizing, reset, and window clamping", flush=True)
+
     # Use the real save/restore path with two disposable requests and an isolated instance socket.
     del env["FASTAPICLIENT_FIXTURES"]
     del env["FASTAPICLIENT_PAGE"]
@@ -212,7 +258,56 @@ try:
     start()
     assert geometry()[:2] == expected, (expected, geometry())
     stop(normal=True)
-    print("PASS: pointer capture, boundaries, 8px keyboard steps, resets, window clamping, request switching, restart persistence")
+    project_path = projects / "panes.json"
+    project = json.loads(project_path.read_text())
+    contract = {
+        "openapi": "3.1.0",
+        "info": {"title": "Pane check", "version": "1"},
+        "paths": {"/pets/{id}": {"get": {
+            "parameters": [
+                {"name": "id", "in": "path", "required": True, "schema": {"type": "string"}},
+                {"name": "id", "in": "path", "required": True, "schema": {"type": "string"}},
+            ],
+            "responses": {"200": {"description": "OK"}},
+        }}},
+    }
+    project["openapi"] = contract
+    project["openapi_format"] = "json"
+    project["openapi_draft"] = json.dumps(contract)
+    project_path.write_text(json.dumps(project))
+    env["FASTAPICLIENT_PAGE"] = ""
+    start()
+    click_text("Source")
+    _, source_y, w, h = source_split_geometry()
+    drag(w / 2, source_y, 0, -110)
+    preferred_y = source_split_geometry()[1]
+    assert abs(preferred_y - source_y + 110) <= 1
+    run("xdotool", "windowsize", window, "900", "560")
+    assert source_split_geometry()[1] > 100
+    run("xdotool", "windowsize", window, str(w), str(h))
+    assert abs(source_split_geometry()[1] - preferred_y) <= 1
+    stop(normal=True)
+    saved = tomllib.loads(settings.read_text())
+    assert saved["source_findings_height"] == 260.0, saved
+    start()
+    click_text("Source")
+    assert abs(source_split_geometry()[1] - preferred_y) <= 1
+    click_text("Design")
+    design_y = source_split_geometry()[1]
+    assert abs(design_y - preferred_y) <= 1
+    drag(w / 2, design_y, 0, 20)
+    design_y += 20
+    assert abs(source_split_geometry()[1] - design_y) <= 1
+    click_text("Source")
+    assert abs(source_split_geometry()[1] - design_y) <= 1
+    stop(normal=True)
+    saved = tomllib.loads(settings.read_text())
+    assert saved["source_findings_height"] == 240.0, saved
+    start()
+    click_text("Design")
+    assert abs(source_split_geometry()[1] - design_y) <= 1
+    stop(normal=True)
+    print("PASS: request, Design, and Source pane resizing, resets, clamping, selection, shared height, and restart persistence")
 finally:
     if app and app.poll() is None:
         app.terminate()

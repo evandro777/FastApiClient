@@ -2,9 +2,9 @@ import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, VerticalBox 
 import { AlertIcon, CloseButton, FilterBar, GhostButton, LabeledIconButton, SearchBox,StepButton, TabBar, TabItem } from "controls.slint";
 import { CodeEdit, CodeEditing, CodeChange, ColorRun, ColorLine, ColoredText } from "code-edit.slint";
 import { EnvEditor } from "env-editor.slint";
-import { ContractState, ContractView, FieldRow } from "contract.slint";
+import { ContractState, ContractView, Diagnostic, DiagnosticGroup, EndpointLink, FieldRow } from "contract.slint";
 import { StepDialog, StepState } from "step.slint";
-export { ContractState, FieldRow, StepState }
+export { ContractState, Diagnostic, DiagnosticGroup, FieldRow, EndpointLink, StepState }
 import { KeyValueRow, KeyValueTable } from "kv-table.slint";
 import { FramedButton, MainMenu, ManageMenu } from "menu.slint";
 import { Prompt } from "prompt.slint";
@@ -61,18 +61,23 @@ export global Tr {
         return @tr("{} MB", round(bytes / 104857.6) / 10);
     }
     public pure function undefined-vars(names: string) -> string { return @tr("Undefined variables: {}", names); }
+    public pure function project-label(name: string, contract: bool) -> string {
+        return contract ? @tr("{} (OpenAPI)", name) : @tr("{} (Requests)", name);
+    }
+    public pure function custom-remote() -> string { return @tr("Custom remote…"); }
     public pure function case-reason(kind: int, name: string) -> string {
         if kind == 0 { return @tr("The operation is no longer in the contract."); }
         if kind == 1 { return @tr("The operation requires a request body: add one in Body."); }
-        if kind == 2 { return @tr("The operation requires credentials: set them in Auth, Headers or Params."); }
+        if kind == 2 { return @tr("The operation requires credentials. Use Authorize, or set them in Auth, Headers or Params."); }
         if kind == 10 { return @tr("The operation requires a client certificate, which is not supported."); }
-        if kind == 11 { return @tr("Variable {} is not set in the active environment.", name); }
+        if kind == 11 { return @tr("Variable {} has no value. Enter a value in the case.", name); }
         if kind == 3 { return @tr("Server variables are not supported yet."); }
         if kind == 4 { return @tr("The URL does not match the operation."); }
         if kind == 5 { return @tr("Parameter {} cannot be sent yet.", name); }
-        if kind == 6 { return @tr("Set _openapi_server to an http or https address in the active environment."); }
+        if kind == 6 { return @tr("Choose an HTTP or HTTPS base URL in Remote."); }
         if kind == 7 { return @tr("Path value {} is missing.", name); }
         if kind == 8 { return @tr("Query parameter {} is missing.", name); }
+        if kind == 12 { return @tr("Enter a JSON array of primitive values for query parameter {}.", name); }
         return @tr("Header {} is missing.", name);
     }
     public pure function step-error(kind: int) -> string {
@@ -125,7 +130,7 @@ export global Tr {
         if kind == 22 { return @tr("This file is not an OpenAPI document."); }
         if kind == 23 { return @tr("Documentation and OpenAPI export require an OpenAPI project. Nothing was saved."); }
         if kind == 25 { return @tr("\"{}\" has an unapplied draft. Apply or discard it in Source first. Nothing was saved.", detail); }
-        if kind == 26 { return @tr("The contract of \"{}\" has errors, listed in Source. Nothing was saved.", detail); }
+        if kind == 26 { return @tr("The contract of \"{}\" uses an unsupported OpenAPI version. Nothing was saved.", detail); }
         if kind == 24 { return @tr("Could not open the HTML documentation in a browser: {}", detail); }
         if kind == 1 { return @tr("Saved to {}", detail); }
         if kind == 2 { return @tr("Imported the project \"{}\".", detail); }
@@ -275,9 +280,13 @@ component ContractModes inherits HorizontalLayout {
     alignment: start;
     bar := FilterBar {
         labels: [
-            root.selected-kind == 3 ? @tr("Main" => "Docs") : root.selected-kind == 2 ? @tr("Main" => "Try") : @tr("Main" => "Settings"),
+            root.selected-kind == 3 ? @tr("Main" => "Docs") : root.selected-kind == 2 ? @tr("Main" => "Try")
+                : root.selected-kind == 0 ? @tr("Main" => "Overview") : @tr("Main" => "Settings"),
             @tr("Main" => "Design"),
             ContractState.draft ? @tr("Main" => "Source (draft)") : @tr("Main" => "Source"),
+            ContractState.status != 3 && ContractState.errors + ContractState.warnings + ContractState.infos > 0
+                ? @tr("Main" => "Problems ({})", ContractState.errors + ContractState.warnings + ContractState.infos)
+                : @tr("Main" => "Problems"),
         ];
         selected: ContractState.view;
         picked => { ContractState.open(self.selected); }
@@ -435,6 +444,7 @@ export component Main inherits Window {
     in-out property <int> indent-spaces: 4;
     in-out property <float> sidebar-width: 300;
     in-out property <float> request-split: 0.5;
+    in-out property <float> source-findings-height: 150;
     // 0 follows the system, 1 light, 2 dark (settings.theme, saved as soon as it changes). Palette.color-scheme is the
     // only palette property an app can set; the colors still follow the system accent.
     in-out property <int> color-scheme-index: 0;
@@ -464,6 +474,26 @@ export component Main inherits Window {
     in property <bool> has-contract;
     in property <string> openapi-api-version;
     in property <string> openapi-api-title;
+    in property <int> openapi-operation-count;
+    in property <bool> testing-draft;
+    in property <string> effective-url;
+    in property <[string]> remote-options;
+    in-out property <int> remote-index: -1;
+    in property <string> remote-value;
+    in property <bool> authorized;
+    in-out property <bool> remote-prompt;
+    in-out property <bool> remote-error;
+    in-out property <string> remote-input;
+    in-out property <bool> authorize-prompt;
+    in-out property <bool> authorize-error;
+    in-out property <string> authorize-input;
+    callback remote-picked(int);
+    callback set-remote(string);
+    callback set-authorization(string);
+    callback try-endpoint();
+    callback endpoint-docs();
+    callback try-draft();
+    callback leave-draft();
     in property <bool> openapi-bound-request: false;
     // The bound case's operation has a body to start from.
     in property <bool> contract-body-sample;
@@ -471,6 +501,7 @@ export component Main inherits Window {
     // -1 not a bound case, 0 ready, 1 needs values, 2 cannot send
     in property <int> case-state: -1;
     in property <string> case-reasons;
+    in property <[string]> query-issues;
     in property <[KeyValueRow]> path-rows;
     callback path-edited(int, string);
     // Operations that lost their route, listed by the Apply confirmation (prompt kind 13).
@@ -478,6 +509,7 @@ export component Main inherits Window {
     // The open operation (`selected-kind` 3).
     in property <string> operation-method;
     in property <string> operation-path;
+    in property <bool> operation-has-case;
     in property <[DocBlock]> operation-docs;
     in-out property <string> docs-error;
     in property <string> operation-summary;
@@ -702,6 +734,17 @@ export component Main inherits Window {
             project-index <=> root.project-index;
             project-activated(i) => { root.project-activated(i); }
             env-options: root.env-options;
+            has-contract: root.has-contract;
+            remote-options: root.remote-options;
+            remote-index <=> root.remote-index;
+            authorized: root.authorized;
+            can-authorize: root.remote-value != "";
+            remote-picked(i) => { root.remote-error = false; root.remote-picked(i); }
+            authorize => {
+                root.authorize-input = "";
+                root.authorize-error = false;
+                root.authorize-prompt = true;
+            }
             env-active-index <=> root.env-active-index;
             env-activated(i) => { root.env-activated(i); }
             manage-envs => { root.manage-envs(); root.envs-open = true; }
@@ -739,6 +782,10 @@ export component Main inherits Window {
             capture-key-pressed(event) => {
                 if event.text == Key.Return && event.modifiers.control && root.selected-kind == 2 {
                     root.send();
+                    return accept;
+                }
+                if event.text == Key.Escape && root.testing-draft {
+                    root.leave-draft();
                     return accept;
                 }
                 // Ctrl+F finds in the response panel, when it is showing.
@@ -800,8 +847,39 @@ export component Main inherits Window {
                     clicked => { root.transfer-prepare(0); root.transfer-format = 1; root.transfer-open = true; }
                 }
             }
-            if root.selected-kind >= 0 && root.has-contract: ContractModes { selected-kind: root.selected-kind; }
-            if root.selected-kind >= 0 && ContractState.view != 0: ContractView { vertical-stretch: 1; }
+            if root.selected-kind >= 0 && root.has-contract && !root.testing-draft: HorizontalLayout {
+                spacing: 8px;
+                ContractModes { selected-kind: root.selected-kind; }
+                Rectangle { horizontal-stretch: 1; min-width: 0px; }
+                if root.openapi-bound-request: Button {
+                    text: @tr("Endpoint docs");
+                    clicked => { root.endpoint-docs(); }
+                }
+            }
+            if root.testing-draft || (ContractState.view == 2 && root.operation-method != ""): HorizontalLayout {
+                spacing: 8px;
+                Text {
+                    text: root.operation-method;
+                    color: Family.method-color(self.text);
+                    font-weight: Family.section-weight;
+                    vertical-alignment: center;
+                }
+                Text {
+                    text: root.operation-path;
+                    font-family: CodeEditing.monospace-family;
+                    horizontal-stretch: 1;
+                    min-width: 0px;
+                    overflow: elide;
+                    vertical-alignment: center;
+                }
+                if root.testing-draft: Text { text: @tr("Testing draft"); color: Family.warning; vertical-alignment: center; }
+                if root.testing-draft: Button { text: @tr("Back to Design"); clicked => { root.leave-draft(); } }
+            }
+            if root.selected-kind >= 0 && ContractState.view != 0: ContractView {
+                vertical-stretch: 1;
+                findings-height <=> root.source-findings-height;
+                try-draft => { root.try-draft(); }
+            }
             if root.selected-kind == 3 && ContractState.view == 0: VerticalLayout {
                 vertical-stretch: 1;
                 spacing: 8px;
@@ -830,7 +908,8 @@ export component Main inherits Window {
                         vertical-alignment: center;
                     }
                     Button { text: @tr("Delete operation…"); clicked => { StepState.open(3); } }
-                    Button { text: @tr("New case"); primary: true; clicked => { root.new-case(); } }
+                    Button { text: @tr("New case"); primary: !root.operation-has-case; clicked => { root.new-case(); } }
+                    if root.operation-has-case: Button { text: @tr("Try"); primary: true; clicked => { root.try-endpoint(); } }
                 }
                 docs-scroll := ScrollView {
                     vertical-stretch: 1;
@@ -919,9 +998,13 @@ export component Main inherits Window {
                         model: root.methods;
                         current-index <=> root.method-index;
                     }
-                    VarLineEdit {
+                    if root.openapi-bound-request: LineEdit {
                         horizontal-stretch: 1;
-                        enabled: !root.openapi-bound-request;
+                        read-only: true;
+                        text: root.effective-url;
+                    }
+                    if !root.openapi-bound-request: VarLineEdit {
+                        horizontal-stretch: 1;
                         var-names: root.var-names;
                         demo-open: root.demo-vars;
                         text <=> root.url;
@@ -997,12 +1080,16 @@ export component Main inherits Window {
                         min-width: 0px;
                         vertical-alignment: center;
                     }
-                    GhostButton {
+                    if !root.has-contract: GhostButton {
                         text: @tr("Edit environments…");
                         clicked => { root.manage-envs(); root.envs-open = true; }
                     }
                     // Takes the spare width, so the button stays beside its warning.
                     Rectangle { horizontal-stretch: 1; }
+                }
+                if root.selected-kind == 0 && root.has-contract: Text {
+                    text: root.openapi-operation-count == 1 ? @tr("1 endpoint") : @tr("{} endpoints", root.openapi-operation-count);
+                    color: Family.muted;
                 }
                 if root.selected-kind < 2: HorizontalLayout {
                     spacing: 6px;
@@ -1081,7 +1168,7 @@ export component Main inherits Window {
                                         VarLineEdit {
                                             var-names: root.var-names;
                                             text: row.value;
-                                            placeholder-text: @tr("From the environment");
+                                            placeholder-text: @tr("Enter a path value");
                                             edited(value) => { root.path-edited(i, value); }
                                         }
                                     }
@@ -1091,6 +1178,7 @@ export component Main inherits Window {
                         if root.tab == 0 && root.selected-kind == 2: KeyValueTable {
                             var-names: root.var-names;
                             rows: root.query-rows;
+                            issues: root.query-issues;
                             edited(i, r) => { root.kv-edited(0, i, r); }
                             removed(i) => { root.kv-removed(0, i); }
                         }
@@ -1522,6 +1610,27 @@ export component Main inherits Window {
     if StepState.kind != 0: StepDialog {
         width: root.width;
         height: root.height;
+    }
+    if root.remote-prompt: Prompt {
+        title: @tr("Remote");
+        message: @tr("Enter the base URL for this API.");
+        error: root.remote-error ? @tr("Enter an HTTP or HTTPS base URL without credentials, a query, or a fragment.") : "";
+        confirm-label: @tr("Select remote");
+        with-input: true;
+        text <=> root.remote-input;
+        confirmed(value) => { root.set-remote(value); }
+        dismiss => { root.remote-prompt = false; }
+    }
+    if root.authorize-prompt: Prompt {
+        title: @tr("Authorize");
+        message: @tr("Bearer token for {}. Leave blank to clear it.", root.remote-value);
+        error: root.authorize-error ? @tr("Enter the token without the Bearer prefix or spaces.") : "";
+        confirm-label: @tr("Save token for this session");
+        with-input: true;
+        secret: true;
+        text <=> root.authorize-input;
+        confirmed(value) => { root.set-authorization(value); }
+        dismiss => { root.authorize-input = ""; root.authorize-prompt = false; }
     }
     if root.prompt-open: Prompt {
         width: root.width;

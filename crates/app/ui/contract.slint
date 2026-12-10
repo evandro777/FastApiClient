@@ -1,23 +1,36 @@
 // Design and Source: two views of one contract draft.
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { CodeEdit, CodeEditing } from "code-edit.slint";
+import { GhostButton, TabItem } from "controls.slint";
+import { Divider } from "divider.slint";
 import { Family } from "family.slint";
 
 // One member of the open node. `kind`: 0 text, 1 number, 2 boolean, 3 object, 4 list, 5 null.
 export struct FieldRow { key: string, label: string, kind: int, value: string, count: int, long: bool, renamable: bool }
+export struct Diagnostic { rule-id: string, message: string, offset: int }
+export struct DiagnosticGroup { path: string, severity: int, count: int, warning-start: bool, items: [Diagnostic] }
+export struct BreadcrumbItem { label: string, pointer: string }
+export struct EndpointLink { title: string, detail: string, pointer: string }
 
 export global ContractState {
-    in-out property <int> view: 0; // 0 the selection's own page, 1 Design, 2 Source
+    in-out property <int> view: 0; // 0 the selection's own page, 1 Design, 2 Source, 3 Problems
+    in property <string> check-owner;
     in property <bool> draft;
     in-out property <string> text;
-    // 0 valid, 1 does not parse, 2 has errors, 3 being checked
+    // 0 no errors, 1 does not parse, 2 has findings, 3 being checked
     in property <int> status: 0;
+    in property <bool> apply-blocked: true;
     in property <int> errors;
     in property <int> warnings;
+    in property <int> infos;
     in property <string> diagnostics;
+    in property <bool> diagnostics-truncated;
+    in property <[DiagnosticGroup]> diagnostic-groups;
+    in-out property <int> jump-offset: -1;
     // The open node of the Design view, as a JSON pointer.
     in property <string> pointer;
-    in property <string> breadcrumb; // the same node, as the user reads it
+    in property <[BreadcrumbItem]> breadcrumbs;
+    in property <int> active-section: 6;
     in property <bool> missing;
     in property <bool> creatable;
     in property <bool> scalar;
@@ -27,6 +40,21 @@ export global ContractState {
     // 0 none, 1 the name is empty or taken, 2 the value is not a number
     in-out property <int> edit-error: 0;
     in property <string> operation-pointer; // of the selected operation in the draft; "" for none
+    in property <[string]> endpoint-list;
+    in property <int> endpoint-index: -1;
+    in property <string> endpoint-method;
+    in property <string> endpoint-route;
+    in property <int> endpoint-kind;
+    in property <[EndpointLink]> endpoint-links;
+    in property <string> endpoint-reference;
+    in property <string> reference-pointer;
+    in property <string> parameter-name;
+    in property <string> media-type;
+    in property <int> parameter-location;
+    in property <int> parameter-type;
+    in property <bool> parameter-required;
+    in property <string> fragment;
+    out property <[string]> methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"];
     callback open(int);
     callback edited(string);
     callback apply(bool);
@@ -39,61 +67,165 @@ export global ContractState {
     callback add(string, int);
     callback remove(string);
     callback ask-rename(string);
+    callback jump-source(int);
+    callback open-finding(string, int);
+    callback pick-endpoint(int);
+    callback add-endpoint(string, int);
+    callback rename-endpoint(string, bool);
+    callback endpoint-section(string);
+    callback path-parameters();
+    callback parameter-default();
+    callback add-parameter(int);
+    callback endpoint-field(string, string);
+    callback add-media(string);
+    callback rename-media(string);
+    callback save-fragment(string);
+    callback remove-node();
 }
 
-component Section inherits Button {
+component Section inherits TabItem {
     in property <string> target;
+    height: 32px;
     clicked => { ContractState.go(root.target); }
 }
 
-// Apply, Discard and what is wrong with the draft; shared by both views.
-component DraftBar inherits VerticalLayout {
-    spacing: 4px;
-    vertical-stretch: 0;
-    HorizontalLayout {
-        height: 32px;
+component DiagnosticLine inherits VerticalLayout {
+    in property <Diagnostic> item;
+    in property <int> severity;
+    in property <string> path;
+    property <bool> expanded: false;
+    spacing: 5px;
+        HorizontalLayout {
+            spacing: 8px;
+            Text {
+                visible: root.item.rule-id != "";
+                text: root.item.rule-id;
+                font-family: CodeEditing.monospace-family;
+                color: root.severity == 1 ? Family.warning : root.severity == 2 ? Family.info : Family.danger;
+                vertical-alignment: center;
+            }
+            Text {
+                text: root.item.message;
+                color: Palette.foreground;
+                wrap: root.expanded ? word-wrap : no-wrap;
+                overflow: elide;
+                horizontal-stretch: 1;
+                min-width: 0px;
+                vertical-alignment: center;
+            }
+            if root.item.offset >= 0: GhostButton {
+                text: @tr("Open");
+                clicked => { ContractState.open-finding(root.path, root.item.offset); }
+            }
+            GhostButton {
+                text: root.expanded ? @tr("Show less") : @tr("Details");
+                clicked => { root.expanded = !root.expanded; }
+            }
+        }
+        Rectangle {
+            height: 1px;
+            background: Family.hairline;
+        }
+}
+
+component DiagnosticGroupView inherits VerticalLayout {
+    in property <DiagnosticGroup> group;
+    spacing: 5px;
+    if root.group.warning-start: HorizontalLayout {
+        height: 24px;
         spacing: 8px;
+        Rectangle { height: 1px; horizontal-stretch: 1; background: Family.hairline; }
+        Text { text: @tr("Warnings"); color: Family.warning; vertical-alignment: center; }
+        if ContractState.errors > 0: Text {
+            text: ContractState.warnings == 1 ? @tr("1 warning") : @tr("{} warnings", ContractState.warnings);
+            color: Family.warning;
+            vertical-alignment: center;
+        }
+        Rectangle { height: 1px; horizontal-stretch: 1; background: Family.hairline; }
+    }
+    HorizontalLayout {
+        height: 26px;
+        spacing: 6px;
         Text {
-            text: ContractState.status == 3 ? @tr("Checking…")
-                : ContractState.status == 1 ? @tr("The draft does not parse.")
-                : ContractState.errors == 1 ? @tr("1 error")
-                : ContractState.errors > 1 ? @tr("{} errors", ContractState.errors)
-                : ContractState.warnings == 1 ? @tr("1 warning")
-                : ContractState.warnings > 1 ? @tr("{} warnings", ContractState.warnings)
-                : ContractState.draft ? @tr("The draft is valid and not applied yet.") : @tr("No unapplied changes.");
-            color: ContractState.status == 1 || ContractState.errors > 0 ? Family.danger
-                : ContractState.warnings > 0 ? Family.warning : Family.muted;
-            wrap: word-wrap;
+            text: root.group.severity == 1 ? "⚠" : root.group.severity == 2 ? "ⓘ" : "●";
+            color: root.group.severity == 1 ? Family.warning : root.group.severity == 2 ? Family.info : Family.danger;
+        }
+        Text {
+            text: root.group.path == "" ? @tr("Syntax error") : root.group.path;
+            font-family: CodeEditing.monospace-family;
+            overflow: elide;
+            min-width: 0px;
             horizontal-stretch: 1;
             vertical-alignment: center;
         }
-        Button { text: @tr("Discard draft"); enabled: ContractState.draft; clicked => { ContractState.discard(); } }
-        Button {
-            text: @tr("Apply");
-            primary: true;
-            enabled: ContractState.draft && ContractState.status == 0;
-            clicked => { ContractState.apply(false); }
+        Text {
+            text: root.group.count == 1 ? @tr("1 finding") : @tr("{} findings", root.group.count);
+            color: Family.muted;
         }
     }
-    if ContractState.diagnostics != "": log := ScrollView {
-        // A wrapped TextInput reports one line of height, so a hidden Text measures it.
-        height: min(88px, measure.preferred-height);
-        measure := Text {
-            width: log.visible-width;
+    VerticalLayout {
+        spacing: 5px;
+        padding-left: 18px;
+        for item in root.group.items: DiagnosticLine { item: item; severity: root.group.severity; path: root.group.path; }
+    }
+}
+
+component DraftBar inherits HorizontalLayout {
+    callback try-draft();
+    height: 32px;
+    spacing: 8px;
+    Text {
+        text: ContractState.status == 3 ? @tr("Checking…")
+            : ContractState.status == 1 ? @tr("The draft does not parse.")
+            : ContractState.errors == 1 ? @tr("1 error")
+            : ContractState.errors > 1 ? @tr("{} errors", ContractState.errors)
+            : ContractState.warnings == 1 ? @tr("1 warning")
+            : ContractState.warnings > 1 ? @tr("{} warnings", ContractState.warnings)
+            : ContractState.draft ? @tr("The draft is valid and not applied yet.") : @tr("No unapplied changes.");
+        color: ContractState.status == 1 || ContractState.errors > 0 ? Family.danger
+            : ContractState.warnings > 0 ? Family.warning : Family.muted;
+        wrap: word-wrap;
+        horizontal-stretch: 1;
+        vertical-alignment: center;
+    }
+    if ContractState.infos > 0: Text {
+        text: ContractState.infos == 1 ? @tr("1 info") : @tr("{} info", ContractState.infos);
+        color: Family.muted;
+        vertical-alignment: center;
+    }
+    if ContractState.draft && ContractState.operation-pointer != "" && ContractState.view == 1: Button {
+        text: @tr("Try draft");
+        enabled: ContractState.status != 3 && !ContractState.apply-blocked;
+        clicked => { root.try-draft(); }
+    }
+    Button { text: @tr("Discard draft"); enabled: ContractState.draft; clicked => { ContractState.discard(); } }
+    Button {
+        text: @tr("Apply");
+        primary: true;
+        enabled: ContractState.draft && ContractState.status != 1 && ContractState.status != 3 && !ContractState.apply-blocked;
+        clicked => { ContractState.apply(false); }
+    }
+}
+
+component DiagnosticList inherits ScrollView {
+    in property <bool> fit-content;
+    in property <length> preferred-max-height: 150px;
+    height: root.fit-content ? min(root.preferred-max-height, content.preferred-height) : root.preferred-max-height;
+    content := VerticalLayout {
+        alignment: start;
+        spacing: 3px;
+        if ContractState.diagnostics != "": Text {
             text: ContractState.diagnostics;
+            color: Family.danger;
             wrap: word-wrap;
-            visible: false;
         }
-        TextInput {
-            height: measure.preferred-height;
-            width: log.visible-width;
-            text: ContractState.diagnostics;
-            read-only: true;
-            single-line: false;
-            wrap: word-wrap;
-            color: Palette.foreground;
-            selection-background-color: Palette.selection-background;
-            selection-foreground-color: Palette.selection-foreground;
+        if ContractState.diagnostics-truncated: Text {
+            text: @tr("Showing the first 200 findings.");
+            color: Family.muted;
+        }
+        if ContractState.status != 3: VerticalLayout {
+            spacing: 3px;
+            for group in ContractState.diagnostic-groups: DiagnosticGroupView { group: group; }
         }
     }
 }
@@ -102,7 +234,7 @@ component FieldLine inherits Rectangle {
     in property <FieldRow> field;
     height: 36px;
     HorizontalLayout {
-        spacing: 6px;
+        spacing: 8px;
         padding-right: 8px;
         Text {
             // Keys are escaped for pointers; `label` is what the user reads.
@@ -130,43 +262,246 @@ component FieldLine inherits Rectangle {
             text: root.field.long ? root.field.value
                 : root.field.count == 1 ? @tr("1 item") : @tr("{} items", root.field.count);
         }
-        if root.field.kind == 3 || root.field.kind == 4 || root.field.long: Button {
-            text: @tr("Open");
-            clicked => { ContractState.go(ContractState.pointer + "/" + root.field.key); }
+        HorizontalLayout {
+            spacing: 8px;
+            if root.field.kind == 3 || root.field.kind == 4 || root.field.long: Button {
+                text: @tr("Open");
+                clicked => { ContractState.go(ContractState.pointer + "/" + root.field.key); }
+            }
+            if root.field.renamable: Button { text: @tr("Rename"); clicked => { ContractState.ask-rename(root.field.key); } }
+            Button { text: @tr("Remove"); clicked => { ContractState.remove(root.field.key); } }
         }
-        if root.field.renamable: Button { text: @tr("Rename"); clicked => { ContractState.ask-rename(root.field.key); } }
-        Button { text: @tr("Remove"); clicked => { ContractState.remove(root.field.key); } }
+    }
+}
+
+component EndpointFields inherits ScrollView {
+    view := VerticalLayout {
+        width: root.visible-width;
+        alignment: start;
+        spacing: 8px;
+        if ContractState.endpoint-reference != "": VerticalLayout {
+            spacing: 8px;
+            Text {
+                text: ContractState.endpoint-reference;
+                wrap: word-wrap;
+                font-family: CodeEditing.monospace-family;
+            }
+            HorizontalLayout {
+                alignment: start;
+                Button {
+                    text: @tr("Open definition");
+                    enabled: ContractState.reference-pointer != "";
+                    clicked => { ContractState.go(ContractState.reference-pointer); }
+                }
+            }
+        }
+        if ContractState.endpoint-kind == 1: VerticalLayout {
+            spacing: 8px;
+            Text { text: @tr("Method and route"); font-weight: Family.section-weight; }
+            HorizontalLayout {
+                spacing: 8px;
+                ComboBox {
+                    width: 100px;
+                    model: ContractState.methods;
+                    current-value: ContractState.endpoint-method;
+                    selected(method) => { ContractState.rename-endpoint(method, true); }
+                }
+                route := LineEdit {
+                    horizontal-stretch: 1;
+                    text: ContractState.endpoint-route;
+                    accepted => { ContractState.rename-endpoint(self.text, false); }
+                }
+                Button { text: @tr("Set route"); clicked => { ContractState.rename-endpoint(route.text, false); } }
+            }
+            Text { text: @tr("Changing the route moves all methods on that path."); color: Family.muted; wrap: word-wrap; }
+            FlexboxLayout {
+                spacing: 6px;
+                Button { text: @tr("Parameters"); clicked => { ContractState.endpoint-section("parameters"); } }
+                Button { text: @tr("Path-level parameters"); clicked => { ContractState.path-parameters(); } }
+                Button { text: @tr("Request body"); clicked => { ContractState.endpoint-section("requestBody"); } }
+                Button { text: @tr("Responses"); clicked => { ContractState.endpoint-section("responses"); } }
+            }
+        }
+        if ContractState.endpoint-kind == 2: VerticalLayout {
+            spacing: 6px;
+            for parameter in ContractState.endpoint-links: HorizontalLayout {
+                spacing: 8px;
+                Button {
+                    text: parameter.title == "" ? @tr("Unnamed parameter") : parameter.title;
+                    clicked => { ContractState.go(parameter.pointer); }
+                }
+                Text { text: parameter.detail; color: Family.muted; vertical-alignment: center; }
+            }
+            HorizontalLayout {
+                alignment: start;
+                spacing: 8px;
+                location := ComboBox { width: 120px; model: ["path", "query", "header", "cookie"]; current-index: 1; }
+                Button { text: @tr("Add parameter"); clicked => { ContractState.add-parameter(location.current-index); } }
+            }
+        }
+        if ContractState.endpoint-kind == 3 && ContractState.endpoint-reference == "": VerticalLayout {
+            spacing: 8px;
+            Text { text: @tr("Parameter name"); font-weight: Family.section-weight; }
+            HorizontalLayout {
+                spacing: 8px;
+                name := LineEdit {
+                    text: ContractState.parameter-name;
+                    horizontal-stretch: 1;
+                    accepted => { ContractState.endpoint-field("name", self.text); }
+                }
+                Button { text: @tr("Set name"); clicked => { ContractState.endpoint-field("name", name.text); } }
+            }
+            FlexboxLayout {
+                spacing: 8px;
+                Text { text: @tr("Location"); vertical-alignment: center; }
+                ComboBox {
+                    width: 104px;
+                    model: ["path", "query", "header", "cookie"];
+                    current-index: ContractState.parameter-location;
+                    selected(location) => { ContractState.endpoint-field("in", location); }
+                }
+                Text { text: @tr("Type"); vertical-alignment: center; }
+                ComboBox {
+                    width: 104px;
+                    model: ["string", "integer", "number", "boolean", "array", "object"];
+                    current-index: ContractState.parameter-type;
+                    selected(type) => { ContractState.endpoint-field("type", type); }
+                }
+                CheckBox {
+                    text: @tr("Required");
+                    checked: ContractState.parameter-required;
+                    enabled: ContractState.parameter-location != 0;
+                    toggled => { ContractState.endpoint-field("required", self.checked ? "true" : "false"); }
+                }
+            }
+            FlexboxLayout {
+                spacing: 6px;
+                Button { text: @tr("Schema"); clicked => { ContractState.endpoint-section("schema"); } }
+                Button { text: @tr("Example"); clicked => { ContractState.endpoint-section("example"); } }
+                Button { text: @tr("Default"); clicked => { ContractState.parameter-default(); } }
+            }
+        }
+        if ContractState.endpoint-kind == 4 && ContractState.endpoint-reference == "": VerticalLayout {
+            spacing: 8px;
+            CheckBox {
+                text: @tr("Required");
+                checked: ContractState.parameter-required;
+                toggled => { ContractState.endpoint-field("required", self.checked ? "true" : "false"); }
+            }
+            for entry in ContractState.endpoint-links: HorizontalLayout {
+                alignment: start;
+                Button { text: entry.title; clicked => { ContractState.go(entry.pointer); } }
+            }
+            HorizontalLayout {
+                spacing: 8px;
+                media := LineEdit {
+                    horizontal-stretch: 1;
+                    placeholder-text: "application/json";
+                    accepted => { ContractState.add-media(self.text == "" ? "application/json" : self.text); }
+                }
+                Button { text: @tr("Add media type"); clicked => { ContractState.add-media(media.text == "" ? "application/json" : media.text); } }
+            }
+        }
+        if ContractState.endpoint-kind == 5: VerticalLayout {
+            spacing: 8px;
+            HorizontalLayout {
+                spacing: 8px;
+                media-type := LineEdit {
+                    text: ContractState.media-type;
+                    horizontal-stretch: 1;
+                    accepted => { ContractState.rename-media(self.text); }
+                }
+                Button { text: @tr("Set media type"); clicked => { ContractState.rename-media(media-type.text); } }
+            }
+            FlexboxLayout {
+                spacing: 6px;
+                Button { text: @tr("Schema"); clicked => { ContractState.endpoint-section("schema"); } }
+                Button { text: @tr("Example"); clicked => { ContractState.endpoint-section("example"); } }
+                Button { text: @tr("Named examples"); clicked => { ContractState.endpoint-section("examples"); } }
+            }
+        }
+        if ContractState.endpoint-kind == 1 || ContractState.endpoint-kind == 3
+            || ContractState.endpoint-kind == 4 || ContractState.endpoint-kind == 5: HorizontalLayout {
+            alignment: start;
+            GhostButton { text: @tr("Remove from draft"); clicked => { ContractState.remove-node(); } }
+        }
+    }
+}
+
+component FragmentEditor inherits VerticalLayout {
+    in property <string> pointer: ContractState.pointer;
+    spacing: 6px;
+    changed pointer => { fragment.text = ContractState.fragment; CodeEditing.undo-clear(4); }
+    fragment := CodeEdit {
+        min-height: 96px;
+        text: ContractState.fragment;
+        body-kind: 1;
+        syntax-kind: 0;
+        highlight-slot: 4;
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        Button { text: @tr("Save field"); clicked => { ContractState.save-fragment(fragment.text); } }
+        GhostButton { text: @tr("Remove from draft"); clicked => { ContractState.remove-node(); } }
     }
 }
 
 component Design inherits VerticalLayout {
     spacing: 8px;
     property <string> new-name;
+    property <bool> all-fields;
+    property <string> node-pointer: ContractState.pointer;
+    changed node-pointer => { root.all-fields = false; }
     // Wraps: translated names do not fit one row in the smallest window.
     FlexboxLayout {
-        spacing: 4px;
-        Section { text: @tr("API info"); target: "/info"; }
-        Section { text: @tr("Servers"); target: "/servers"; }
-        if ContractState.operation-pointer != "": Section { text: @tr("Operation"); target: ContractState.operation-pointer; }
-        Section { text: @tr("Paths"); target: "/paths"; }
-        Section { text: @tr("Components"); target: "/components"; }
-        Section { text: @tr("Security"); target: "/security"; }
-        Section { text: @tr("Document"); target: ""; }
-    }
-    HorizontalLayout {
         spacing: 8px;
-        Button { text: @tr("Up"); enabled: ContractState.pointer != ""; clicked => { ContractState.up(); } }
-        Text {
-            text: ContractState.breadcrumb == "" ? "/" : ContractState.breadcrumb;
-            font-family: CodeEditing.monospace-family;
-            overflow: elide;
-            min-width: 0px;
+        Section { title: @tr("API info"); target: "/info"; active: ContractState.active-section == 0; }
+        Section { title: @tr("Servers"); target: "/servers"; active: ContractState.active-section == 1; }
+        Section { title: @tr("Paths"); target: "/paths"; active: ContractState.active-section == 3; }
+        Section { title: @tr("Components"); target: "/components"; active: ContractState.active-section == 4; }
+        Section { title: @tr("Security"); target: "/security"; active: ContractState.active-section == 5; }
+        Section { title: @tr("Document"); target: ""; active: ContractState.active-section == 6; }
+    }
+    if ContractState.status != 1 && ContractState.endpoint-list.length > 0: HorizontalLayout {
+        spacing: 8px;
+        ComboBox {
             horizontal-stretch: 1;
-            vertical-alignment: center;
+            min-width: 0px;
+            model: ContractState.endpoint-list;
+            current-index: ContractState.endpoint-index;
+            selected(value) => { ContractState.pick-endpoint(self.current-index); }
+        }
+        if ContractState.endpoint-kind > 0 && ContractState.endpoint-kind != 6: GhostButton {
+            text: root.all-fields ? @tr("Endpoint fields") : @tr("All fields");
+            clicked => { root.all-fields = !root.all-fields; }
+        }
+    }
+    FlexboxLayout {
+        spacing: 4px;
+        Button { text: @tr("Up"); enabled: ContractState.pointer != ""; clicked => { ContractState.up(); } }
+        if ContractState.breadcrumbs.length == 0: Text { text: "/"; font-family: CodeEditing.monospace-family; vertical-alignment: center; }
+        for crumb[i] in ContractState.breadcrumbs: HorizontalLayout {
+            spacing: 4px;
+            Text { text: "›"; color: Family.muted; vertical-alignment: center; }
+            if i < ContractState.breadcrumbs.length - 1: GhostButton {
+                text: crumb.label;
+                clicked => { ContractState.go(crumb.pointer); }
+            }
+            if i == ContractState.breadcrumbs.length - 1: Text {
+                text: crumb.label;
+                font-family: CodeEditing.monospace-family;
+                color: Palette.foreground;
+                vertical-alignment: center;
+            }
         }
     }
     if ContractState.edit-error != 0: Text {
-        text: ContractState.edit-error == 1 ? @tr("That name is empty or already used.") : @tr("Not a number: the value was not changed.");
+        text: ContractState.edit-error == 1 ? @tr("That name is empty or already used.")
+            : ContractState.edit-error == 3 ? @tr("Enter a route starting with / and enclose path parameters in braces.")
+            : ContractState.edit-error == 4 ? @tr("Enter one valid JSON or YAML value.")
+            : ContractState.edit-error == 5 ? @tr("Enter a media type such as application/json.")
+            : @tr("Not a number: the value was not changed.");
         color: Family.danger;
         wrap: word-wrap;
     }
@@ -185,7 +520,20 @@ component Design inherits VerticalLayout {
             Button { text: @tr("Add section"); clicked => { ContractState.create(); } }
         }
     }
-    if ContractState.status != 1 && !ContractState.missing && ContractState.scalar: scalar := ScrollView {
+    if ContractState.status != 1 && ContractState.pointer == "/paths": HorizontalLayout {
+        spacing: 6px;
+        verb := ComboBox { width: 100px; model: ContractState.methods; current-index: 0; }
+        path := LineEdit {
+            horizontal-stretch: 1;
+            placeholder-text: "/employees/{id}";
+            accepted => { ContractState.add-endpoint(self.text, verb.current-index); }
+        }
+        Button { text: @tr("Add endpoint"); clicked => { ContractState.add-endpoint(path.text, verb.current-index); } }
+    }
+    if ContractState.status != 1 && !ContractState.missing && !root.all-fields
+        && ContractState.endpoint-kind > 0 && ContractState.endpoint-kind != 6: EndpointFields { vertical-stretch: 1; }
+    if ContractState.status != 1 && !ContractState.missing && ContractState.endpoint-kind == 6: FragmentEditor { vertical-stretch: 1; }
+    if ContractState.status != 1 && !ContractState.missing && (root.all-fields || ContractState.endpoint-kind == 0) && ContractState.scalar: scalar := ScrollView {
         vertical-stretch: 1;
         TextInput {
             width: scalar.visible-width;
@@ -199,7 +547,7 @@ component Design inherits VerticalLayout {
             edited => { ContractState.set-scalar(self.text); }
         }
     }
-    if ContractState.status != 1 && !ContractState.missing && !ContractState.scalar: VerticalLayout {
+    if ContractState.status != 1 && !ContractState.missing && (root.all-fields || ContractState.endpoint-kind == 0) && !ContractState.scalar: VerticalLayout {
         vertical-stretch: 1;
         spacing: 8px;
         if ContractState.rows.length == 0: Text { text: @tr("Nothing here yet."); color: Family.muted; }
@@ -208,7 +556,7 @@ component Design inherits VerticalLayout {
             for row in ContractState.rows: FieldLine { field: row; }
         }
         HorizontalLayout {
-            spacing: 6px;
+            spacing: 8px;
             if !ContractState.list-node: LineEdit {
                 horizontal-stretch: 1;
                 text <=> root.new-name;
@@ -229,18 +577,77 @@ component Design inherits VerticalLayout {
     }
 }
 
-export component ContractView inherits VerticalLayout {
-    spacing: 8px;
-    DraftBar { }
-    if ContractState.view == 1: Design { vertical-stretch: 1; }
+component ContractSplit inherits Rectangle {
+    in-out property <float> findings-height: 150;
+    private property <bool> has-findings: ContractState.diagnostics != ""
+        || ContractState.diagnostics-truncated || ContractState.diagnostic-groups.length > 0;
+    private property <length> divider-height: root.has-findings ? min(8px, self.height) : 0px;
+    private property <length> upper-min-height: ContractState.view == 1 ? 220px : 140px;
+    private property <length> max-findings-height: max(0px, self.height - root.divider-height - root.upper-min-height);
+    private property <length> min-findings-height: min(64px, root.max-findings-height);
+    private property <length> findings-panel-height: root.has-findings
+        ? clamp(root.findings-height * 1px, root.min-findings-height, root.max-findings-height) : 0px;
+    private property <length> upper-height: max(0px, self.height - root.divider-height - root.findings-panel-height);
+    if ContractState.view == 1: Design {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.upper-height;
+    }
     if ContractState.view == 2: CodeEdit {
-        vertical-stretch: 1;
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: root.upper-height;
         text <=> ContractState.text;
-        // Gutter and tracked undo for JSON and YAML alike; JSON's comment toggle would break the contract.
         body-kind: 1;
-        // No coloring; its own undo history.
         syntax-kind: 0;
         highlight-slot: 3;
+        jump-offset: ContractState.jump-offset;
         edited(value) => { ContractState.edited(value); }
+    }
+    if ContractState.view != 3 && root.has-findings: Divider {
+        x: 0px;
+        y: root.upper-height;
+        width: parent.width;
+        height: root.divider-height;
+        vertical: false;
+        label: @tr("Resize validation findings");
+        position: root.upper-height;
+        resize(value) => {
+            root.findings-height = clamp(
+                (root.height - root.divider-height - value) / 1px,
+                root.min-findings-height / 1px,
+                root.max-findings-height / 1px
+            );
+        }
+        reset => { root.findings-height = 150; }
+    }
+    if ContractState.view != 3 && root.has-findings: DiagnosticList {
+        x: 0px;
+        y: root.upper-height + root.divider-height;
+        width: parent.width;
+        preferred-max-height: root.findings-panel-height;
+        fit-content: false;
+    }
+    if ContractState.view == 3 && ContractState.status != 3 && root.has-findings: DiagnosticList {
+        width: parent.width;
+        preferred-max-height: root.height;
+        fit-content: false;
+    }
+    if ContractState.view == 3 && ContractState.status != 3 && !root.has-findings: Text {
+        text: @tr("No contract problems found.");
+        color: Family.muted;
+    }
+}
+
+export component ContractView inherits VerticalLayout {
+    in-out property <float> findings-height: 150;
+    spacing: 8px;
+    callback try-draft();
+    DraftBar { try-draft => { root.try-draft(); } }
+    ContractSplit {
+        vertical-stretch: 1;
+        findings-height <=> root.findings-height;
     }
 }

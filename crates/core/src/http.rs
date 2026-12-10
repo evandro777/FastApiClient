@@ -278,7 +278,31 @@ impl Vars<'_, '_> {
         if let Some(fragment) = fragment {
             url.truncate(fragment);
         }
-        let query = form_urlencoded(&self.pairs(&request.query));
+        let csv_names = crate::openapi::csv_query_names(self.project.openapi.as_ref(), request);
+        let query = if csv_names.is_empty() {
+            form_urlencoded(&self.pairs(&request.query))
+        } else {
+            let mut parts = Vec::new();
+            for row in request.query.iter().filter(|row| row.enabled && !row.key.is_empty()) {
+                let key = encode(&self.sub(&row.key));
+                let value = self.sub(&row.value);
+                if !csv_names.contains(&row.key) {
+                    parts.push(format!("{key}={}", encode(&value)));
+                } else if let Some(items) = crate::openapi::csv_values(&value) {
+                    if !items.is_empty() {
+                        let value = items.iter().map(|item| encode(item)).collect::<Vec<_>>().join(",");
+                        parts.push(format!("{key}={value}"));
+                    }
+                } else if !value.trim().is_empty() {
+                    if preserve_unresolved {
+                        parts.push(format!("{key}={}", encode(&value)));
+                    } else if self.stale.is_empty() && self.error.is_none() {
+                        self.error = Some(Error::OpenApiValues);
+                    }
+                }
+            }
+            parts.join("&")
+        };
         if !query.is_empty() {
             if !url.contains('?') {
                 url.push('?');
@@ -380,7 +404,12 @@ pub fn request_log(p: &Prepared) -> String {
         if !matches!(p.payload, Payload::None) && k.eq_ignore_ascii_case("content-length") {
             continue;
         }
-        out.push_str(&format!("> {k}: {v}\n"));
+        let value = if k.eq_ignore_ascii_case("authorization") {
+            "[redacted]"
+        } else {
+            v
+        };
+        out.push_str(&format!("> {k}: {value}\n"));
     }
     match &p.payload {
         Payload::None => {}
@@ -607,6 +636,25 @@ pub fn send(p: Prepared) -> Result<Response, Error> {
 }
 
 pub fn send_cancellable(p: Prepared, cancel: &CancelHandle) -> Result<Response, Error> {
+    send_cancellable_at_remote(p, cancel, None)
+}
+
+fn within_remote(url: &url::Url, remote: &url::Url) -> bool {
+    let base = remote.path().trim_end_matches('/');
+    url.origin() == remote.origin()
+        && url
+            .path()
+            .strip_prefix(base)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('/'))
+}
+
+/// Credentials supplied by the workspace are scoped to its remote, including the base path.
+pub fn send_cancellable_at_remote(p: Prepared, cancel: &CancelHandle, remote: Option<&str>) -> Result<Response, Error> {
+    let remote = remote.map(url::Url::parse).transpose().map_err(|_| Error::Url)?;
+    let mut current = url::Url::parse(&p.url).map_err(|_| Error::Url)?;
+    if remote.as_ref().is_some_and(|remote| !within_remote(&current, remote)) {
+        return Err(Error::Url);
+    }
     let started = Instant::now();
     let has_body = !matches!(p.payload, Payload::None);
     let mut builder = http::Request::builder().method(p.method.as_str()).uri(p.url.as_str());
@@ -663,7 +711,6 @@ pub fn send_cancellable(p: Prepared, cancel: &CancelHandle) -> Result<Response, 
         }
     })?;
 
-    let mut current = url::Url::parse(&p.url).map_err(|_| Error::Url)?;
     let mut method = p.method;
     let mut body_sent = has_body;
     for _ in 0..10 {
@@ -678,6 +725,7 @@ pub fn send_cancellable(p: Prepared, cancel: &CancelHandle) -> Result<Response, 
             .get(http::header::LOCATION)
             .and_then(|value| value.to_str().ok())
             .and_then(|location| redirect_target(&current, location))
+            .filter(|next| remote.as_ref().is_none_or(|remote| within_remote(next, remote)))
         else {
             break;
         };

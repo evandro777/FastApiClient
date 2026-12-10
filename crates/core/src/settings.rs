@@ -34,6 +34,8 @@ pub struct Settings {
     pub theme: String,
     pub sidebar_width: f32,
     pub request_split: f32,
+    /// Preferred height, in pixels, of the OpenAPI Source validation findings dock.
+    pub source_findings_height: f32,
 }
 
 impl Default for Settings {
@@ -53,6 +55,7 @@ impl Default for Settings {
             theme: String::new(),
             sidebar_width: 300.0,
             request_split: 0.5,
+            source_findings_height: 150.0,
         }
     }
 }
@@ -93,6 +96,11 @@ impl Settings {
         if !self.request_split.is_finite() || self.request_split <= 0.0 || self.request_split >= 1.0 {
             self.request_split = 0.5;
         }
+        self.source_findings_height = if self.source_findings_height.is_finite() {
+            self.source_findings_height.clamp(64.0, MAX_SIZE as f32)
+        } else {
+            150.0
+        };
         if !matches!(self.indent_spaces, 2 | 4) {
             self.indent_spaces = 4;
         }
@@ -190,21 +198,35 @@ mod tests {
     fn pane_preferences_default_and_roundtrip() {
         let old = parse("width = 700").unwrap();
         assert_eq!((old.sidebar_width, old.request_split), (300.0, 0.5));
+        assert_eq!(old.source_findings_height, 150.0);
         let s = Settings {
             sidebar_width: 375.0,
             request_split: 0.65,
+            source_findings_height: 240.0,
             ..Settings::default()
         };
         let back = parse(&toml::to_string(&s).unwrap()).unwrap();
         assert_eq!((back.sidebar_width, back.request_split), (375.0, 0.65));
+        assert_eq!(back.source_findings_height, 240.0);
     }
 
     #[test]
     fn pane_preferences_reject_invalid_values() {
         for invalid in ["nan", "inf", "-inf", "-1", "0", "1", "2"] {
-            let mut s = parse(&format!("sidebar_width = {invalid}\nrequest_split = {invalid}")).unwrap();
+            let mut s = parse(&format!(
+                "sidebar_width = {invalid}\nrequest_split = {invalid}\nsource_findings_height = {invalid}"
+            ))
+            .unwrap();
             s.normalize();
             assert_eq!(s.request_split, 0.5);
+            assert_eq!(
+                s.source_findings_height,
+                if invalid == "nan" || invalid == "inf" || invalid == "-inf" {
+                    150.0
+                } else {
+                    64.0
+                }
+            );
             assert_eq!(
                 s.sidebar_width,
                 if invalid.ends_with("inf") || invalid == "nan" {
@@ -220,5 +242,11 @@ mod tests {
         };
         s.normalize();
         assert_eq!(s.sidebar_width, (MAX_SIZE - 592) as f32);
+        let mut s = Settings {
+            source_findings_height: 100_000.0,
+            ..Settings::default()
+        };
+        s.normalize();
+        assert_eq!(s.source_findings_height, MAX_SIZE as f32);
     }
 }

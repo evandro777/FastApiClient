@@ -101,6 +101,86 @@ fn server_url(server: Option<&Value>) -> String {
     url
 }
 
+fn servers<'a>(document: &'a Value, path: &'a Value, operation: &'a Value) -> Option<&'a Vec<Value>> {
+    [operation, path, document]
+        .into_iter()
+        .filter_map(|node| node.get("servers").and_then(Value::as_array))
+        .find(|items| !items.is_empty())
+}
+
+pub fn remote_url(input: &str) -> Option<String> {
+    let input = input.trim();
+    if !(input.starts_with("https://") || input.starts_with("http://"))
+        || input.contains(['{', '}', '\\'])
+        || input.chars().any(char::is_control)
+    {
+        return None;
+    }
+    let url = url::Url::parse(input).ok()?;
+    (url.host().is_some()
+        && url.username().is_empty()
+        && url.password().is_none()
+        && url.query().is_none()
+        && url.fragment().is_none())
+    .then(|| url.as_str().trim_end_matches('/').to_owned())
+}
+
+pub fn remotes(document: &Value, pointer: Option<&str>) -> Vec<String> {
+    let (operation, path) = operation_nodes(document, pointer).unwrap_or((&Value::Null, &Value::Null));
+    let mut urls = Vec::new();
+    for server in servers(document, path, operation).into_iter().flatten() {
+        if let Some(url) = remote_url(&server_url(Some(server))).filter(|url| !urls.contains(url)) {
+            urls.push(url);
+        }
+    }
+    urls
+}
+
+pub fn case_remote(request: &Request) -> Option<String> {
+    let route = templated(
+        &route_of(request.openapi_operation.as_deref()?),
+        &request.openapi_path_parameters,
+    );
+    remote_url(request.url.strip_suffix(&route)?)
+}
+
+pub fn set_case_remote(request: &mut Request, remote: &str) {
+    if let Some(pointer) = request.openapi_operation.as_deref() {
+        let route = route_of(pointer);
+        if route.starts_with('/') && !route.contains(['?', '#', '\\']) {
+            request.url = format!("{remote}{}", templated(&route, &request.openapi_path_parameters));
+            request.openapi_server_required = false;
+        }
+    }
+}
+
+fn operation_nodes<'a>(document: &'a Value, pointer: Option<&str>) -> Option<(&'a Value, &'a Value)> {
+    let pointer = pointer?;
+    Some((
+        document.pointer(pointer)?,
+        document.pointer(pointer.rsplit_once('/')?.0)?,
+    ))
+}
+
+pub fn uses_bearer(document: &Value, pointer: &str) -> bool {
+    let Some((operation, _)) = operation_nodes(document, Some(pointer)) else {
+        return false;
+    };
+    operation
+        .get("security")
+        .or_else(|| document.get("security"))
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(Value::as_object)
+        .flat_map(|options| options.keys())
+        .filter_map(|name| document.pointer("/components/securitySchemes")?.get(name))
+        .map(|scheme| local(document, scheme))
+        .any(|scheme| {
+            string(scheme.get("type")) == "http" && string(scheme.get("scheme")).eq_ignore_ascii_case("bearer")
+        })
+}
+
 /// A value shaped like `schema`. `seen` holds the references being expanded, so recursion ends. `budget` (bytes,
 /// roughly) bounds the fan-out of wide schemas: when it runs out there is no sample at all.
 fn skeleton<'a>(document: &'a Value, schema: &'a Value, seen: &mut Vec<&'a str>, budget: &mut usize) -> Option<Value> {
@@ -425,10 +505,7 @@ pub(crate) fn case(project: &Project, document: &Value, operation: &Operation) -
         path_item,
         ..
     } = operation;
-    let server_spec = spec
-        .pointer("/servers/0")
-        .or_else(|| path_item.pointer("/servers/0"))
-        .or_else(|| document.pointer("/servers/0"));
+    let server_spec = servers(document, path_item, spec).and_then(|servers| servers.first());
     let server = server_url(server_spec);
     let server_required = !server.starts_with("http://") && !server.starts_with("https://");
     let mut url = if server_required {
@@ -447,7 +524,16 @@ pub(crate) fn case(project: &Project, document: &Value, operation: &Operation) -
     let mut path_values = Vec::new();
     for parameter in path_parameters(document, path_item, spec) {
         let name = string(parameter.get("name"));
-        let value = example(&parameter);
+        let value = if csv_parameter(document, &parameter) {
+            parameter
+                .get("example")
+                .or_else(|| parameter.pointer("/schema/example"))
+                .or_else(|| parameter.pointer("/schema/default"))
+                .filter(|value| value.is_array() && !templates(&value.to_string()))
+                .map_or_else(String::new, Value::to_string)
+        } else {
+            example(&parameter)
+        };
         let pair = |value| KeyValue {
             key: name.to_owned(),
             value,
@@ -560,6 +646,7 @@ pub enum Reason {
     Variable(String),
     PathValue(String),
     QueryValue(String),
+    QueryArray(String),
     HeaderValue(String),
 }
 
@@ -599,6 +686,42 @@ fn local<'a>(document: &'a Value, value: &'a Value) -> &'a Value {
         .and_then(|r| r.strip_prefix('#'))
         .and_then(|pointer| document.pointer(pointer))
         .unwrap_or(value)
+}
+
+fn csv_parameter(document: &Value, parameter: &Value) -> bool {
+    let schema = parameter.get("schema").map(|schema| local(document, schema));
+    let items = schema
+        .and_then(|schema| schema.get("items"))
+        .map(|items| local(document, items));
+    string(parameter.get("in")) == "query"
+        && matches!(string(parameter.get("style")), "" | "form")
+        && parameter.get("explode").and_then(Value::as_bool) == Some(false)
+        && schema.is_some_and(|schema| string(schema.get("type")) == "array")
+        && items.is_some_and(|items| matches!(string(items.get("type")), "string" | "integer" | "number" | "boolean"))
+}
+
+pub(crate) fn csv_query_names(document: Option<&Value>, request: &Request) -> Vec<String> {
+    let Some(document) = document else { return vec![] };
+    let Some((operation, path)) = operation_nodes(document, request.openapi_operation.as_deref()) else {
+        return vec![];
+    };
+    path_parameters(document, path, operation)
+        .into_iter()
+        .filter(|parameter| csv_parameter(document, parameter))
+        .map(|parameter| string(parameter.get("name")).to_owned())
+        .collect()
+}
+
+pub(crate) fn csv_values(text: &str) -> Option<Vec<String>> {
+    serde_json::from_str::<Vec<Value>>(text)
+        .ok()?
+        .into_iter()
+        .map(|value| match value {
+            Value::String(value) => Some(value),
+            Value::Bool(_) | Value::Number(_) => Some(value.to_string()),
+            _ => None,
+        })
+        .collect()
 }
 
 /// Whether a template will have a value at Send. `$prompt` and `$response` count without being evaluated: asking
@@ -743,11 +866,12 @@ pub fn readiness(project: &Project, folders: &[&Folder], request: &Request) -> V
     reasons.extend(base_address(project, request, &route));
     for parameter in path_parameters(document, path_item, operation) {
         let (name, location) = (string(parameter.get("name")), string(parameter.get("in")));
+        let csv = csv_parameter(document, &parameter);
         if parameter.get("$ref").is_some()
             || !safe_parameter_name(name)
             || matches!(location, "cookie" | "")
             || parameter.get("content").is_some()
-            || parameter
+            || !csv && parameter
                 .get("schema")
                 .and_then(|schema| local(document, schema).get("type"))
                 .and_then(Value::as_str)
@@ -771,6 +895,26 @@ pub fn readiness(project: &Project, folders: &[&Folder], request: &Request) -> V
             continue;
         }
         let required = parameter.get("required").and_then(Value::as_bool) == Some(true);
+        if csv {
+            let values = request
+                .query
+                .iter()
+                .filter(|row| row.enabled && row.key == name && !row.value.trim().is_empty());
+            let mut present = false;
+            for row in values {
+                if templates(&row.value) && supplied(project, &row.value) {
+                    present = true;
+                } else if let Some(items) = csv_values(&row.value) {
+                    present |= !items.is_empty();
+                } else {
+                    reasons.push(Reason::QueryArray(name.to_owned()));
+                }
+            }
+            if required && !present {
+                reasons.push(Reason::QueryValue(name.to_owned()));
+            }
+            continue;
+        }
         // OpenAPI says to ignore these as parameters: the body and Auth settings own them.
         let ignored = ["accept", "content-type", "authorization"]
             .iter()

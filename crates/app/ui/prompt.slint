@@ -7,6 +7,8 @@ export component Prompt inherits Rectangle {
     in property <string> title;
     in property <string> message;
     in property <bool> with-input: false;
+    in property <bool> secret: false;
+    in property <string> error;
     // Without it, Enter only works on the button that has the focus.
     in property <bool> enter-confirms: true;
     in property <string> confirm-label;
@@ -53,6 +55,7 @@ export component Prompt inherits Rectangle {
                 if root.with-input: HorizontalLayout {
                     field := LineEdit {
                         text <=> root.text;
+                        input-type: root.secret ? InputType.password : InputType.text;
                         init => { self.focus(); self.select-all(); }
                         accepted => { root.confirmed(root.text); }
                     }
@@ -63,6 +66,7 @@ export component Prompt inherits Rectangle {
                         triggered => { self.running = false; field.focus(); field.select-all(); }
                     }
                 }
+                if root.error != "": Text { text: root.error; color: Family.danger; wrap: word-wrap; }
                 HorizontalLayout {
                     alignment: end;
                     spacing: 8px;

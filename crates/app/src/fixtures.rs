@@ -36,7 +36,22 @@ pub fn contract(ui: &Main, page: &str, mode: u8) {
             state.set_pointer(["/components", "/info", "/paths/~1pets~1{petId}/get"][mode as usize % 3].into());
             state.invoke_open(1);
         }
+        "problems" => state.invoke_open(3),
+        "draft-try" => {
+            state.invoke_open(2);
+            state.invoke_edited(state.get_text().replace("Pet Store", "Pet Shop").into());
+            state.invoke_open(1);
+            ui.invoke_try_draft();
+        }
+        "authorize" => ui.set_authorize_prompt(true),
         "source" => state.invoke_open(2),
+        "source-clean" => {
+            state.invoke_open(2);
+            state.invoke_edited(
+                r#"{"openapi":"3.1.0","info":{"title":"Clean API","version":"1","contact":{"name":"API team","url":"https://example.test"}},"paths":{"/ping":{"get":{"operationId":"ping","description":"Ping the service.","responses":{"200":{"description":"OK"}}}}}}"#
+                    .into(),
+            );
+        }
         "source-syntax" => {
             state.invoke_open(2);
             state.invoke_edited("{\n  \"openapi\": \"3.1.0\",\n  \"info\": {,\n}".into());
@@ -47,7 +62,7 @@ pub fn contract(ui: &Main, page: &str, mode: u8) {
                 "{\"openapi\": \"3.1.0\"}",
                 "{\"openapi\": \"3.1.0\", \"info\": {}, \"paths\": {}}",
             ];
-            let many = "openapi: 3.0.3\ninfo: {}\npaths:\n  /a:\n    get: {}\n  /b/{id}:\n    get: {}\n";
+            let many = "openapi: 3.1.0\ninfo:\n  title: Validation sample\n  version: '1'\npaths:\n  /a/{id}:\n    get:\n      parameters:\n        - name: id\n          in: path\n          required: true\n          schema: {type: string}\n        - name: id\n          in: path\n          required: true\n          schema: {type: string}\n      responses:\n        '200': {description: OK, content: {application/json: {schema: {$ref: 'https://schemas.example.test/sample.json'}, example: {}}}}\ncomponents:\n  schemas:\n    Unused: {type: object}\n";
             state.invoke_edited(broken.get(mode as usize).copied().unwrap_or(many).into());
         }
         // A draft without the operation that has a case: Apply asks what to do with the case.
@@ -235,10 +250,14 @@ pub fn workspace(mode: usize) -> Workspace {
     let contract_page = [
         "design",
         "source",
+        "source-clean",
         "source-syntax",
         "source-errors",
         "reconcile",
         "docs-draft",
+        "problems",
+        "draft-try",
+        "authorize",
     ];
     let step_page = ["unbound", "attach", "promote", "delete-operation"];
     if ["openapi-project", "openapi-docs", "try", "fill-body"].contains(&page.as_str())
@@ -258,7 +277,7 @@ pub fn workspace(mode: usize) -> Workspace {
         let mut document = serde_json::json!({
             "openapi": "3.1.0",
             "info": {"title": "Pet Store", "version": "2.4", "description": "Manage pets in the public catalog."},
-            "servers": [{"url": "https://api.example.test/v1"}],
+            "servers": [{"url": "https://api.example.test/v1"}, {"url": "https://staging.example.test/v1"}],
             "paths": {"/pets/{petId}": {"get": {}}}
         });
         if mode != 0 {
@@ -398,7 +417,9 @@ pub fn workspace(mode: usize) -> Workspace {
                 folder: None,
                 request: Some(0),
             });
-        } else if page == "openapi-docs" || page == "docs-draft" || mode == 0 {
+        } else if page == "openapi-project" {
+            ws.select_project(0);
+        } else if matches!(page.as_str(), "openapi-docs" | "docs-draft" | "draft-try" | "authorize") || mode == 0 {
             ws.select_operation(0, 0);
         } else {
             ws.select(Sel {

@@ -3,6 +3,262 @@ msgstr ""
 "Content-Type: text/plain; charset=UTF-8\n"
 "Language: pt_BR\n"
 
+msgctxt "Tr"
+msgid "{} (OpenAPI)"
+msgstr "{} (OpenAPI)"
+
+msgctxt "Tr"
+msgid "{} (Requests)"
+msgstr "{} (Requisições)"
+
+msgctxt "Tr"
+msgid "Custom remote…"
+msgstr "Servidor personalizado…"
+
+msgctxt "Tr"
+msgid "The operation requires credentials. Use Authorize, or set them in Auth, Headers or Params."
+msgstr "A operação exige credenciais. Use Autorizar ou defina-as em Autenticação, Cabeçalhos ou Parâmetros."
+
+msgctxt "Tr"
+msgid "Choose an HTTP or HTTPS base URL in Remote."
+msgstr "Escolha uma URL base HTTP ou HTTPS em Servidor remoto."
+
+msgctxt "Tr"
+msgid "Variable {} has no value. Enter a value in the case."
+msgstr "A variável {} está sem valor. Insira um valor no caso de teste."
+
+msgctxt "Tr"
+msgid "Enter a JSON array of primitive values for query parameter {}."
+msgstr "Insira um array JSON de valores primitivos para o parâmetro de consulta {}."
+
+msgctxt "Sidebar"
+msgid "Remote"
+msgstr "Servidor remoto"
+
+msgctxt "Sidebar"
+msgid "Authorize"
+msgstr "Autorizar"
+
+msgctxt "Sidebar"
+msgid "Authorized"
+msgstr "Autorizado"
+
+msgctxt "Main"
+msgid "Problems"
+msgstr "Problemas"
+
+msgctxt "Main"
+msgid "Overview"
+msgstr "Visão geral"
+
+msgctxt "Main"
+msgid "Problems ({})"
+msgstr "Problemas ({})"
+
+msgctxt "Main"
+msgid "Testing draft"
+msgstr "Testando rascunho"
+
+msgctxt "Main"
+msgid "Back to Design"
+msgstr "Voltar ao Design"
+
+msgctxt "Main"
+msgid "Endpoint docs"
+msgstr "Documentação do endpoint"
+
+msgctxt "Main"
+msgid "Enter a path value"
+msgstr "Insira um valor para o caminho"
+
+msgctxt "Main"
+msgid "1 endpoint"
+msgstr "1 endpoint"
+
+msgctxt "Main"
+msgid "{} endpoints"
+msgstr "{} endpoints"
+
+msgctxt "Main"
+msgid "Remote"
+msgstr "Servidor remoto"
+
+msgctxt "Main"
+msgid "Enter the base URL for this API."
+msgstr "Insira a URL base desta API."
+
+msgctxt "Main"
+msgid "Enter an HTTP or HTTPS base URL without credentials, a query, or a fragment."
+msgstr "Insira uma URL base HTTP ou HTTPS sem credenciais, consulta ou fragmento."
+
+msgctxt "Main"
+msgid "Select remote"
+msgstr "Selecionar servidor"
+
+msgctxt "Main"
+msgid "Authorize"
+msgstr "Autorizar"
+
+msgctxt "Main"
+msgid "Bearer token for {}. Leave blank to clear it."
+msgstr "Token Bearer para {}. Deixe em branco para removê-lo."
+
+msgctxt "Main"
+msgid "Enter the token without the Bearer prefix or spaces."
+msgstr "Insira o token sem o prefixo Bearer ou espaços."
+
+msgctxt "Main"
+msgid "Save token for this session"
+msgstr "Salvar token nesta sessão"
+
+msgctxt "DiagnosticLine"
+msgid "Open"
+msgstr "Abrir"
+
+msgctxt "DiagnosticLine"
+msgid "Show less"
+msgstr "Mostrar menos"
+
+msgctxt "DiagnosticLine"
+msgid "Details"
+msgstr "Detalhes"
+
+msgctxt "DraftBar"
+msgid "1 warning"
+msgstr "1 aviso"
+
+msgctxt "DraftBar"
+msgid "{} warnings"
+msgstr "{} avisos"
+
+msgctxt "DraftBar"
+msgid "Try draft"
+msgstr "Testar rascunho"
+
+msgctxt "EndpointFields"
+msgid "Open definition"
+msgstr "Abrir definição"
+
+msgctxt "EndpointFields"
+msgid "Method and route"
+msgstr "Método e rota"
+
+msgctxt "EndpointFields"
+msgid "Set route"
+msgstr "Definir rota"
+
+msgctxt "EndpointFields"
+msgid "Changing the route moves all methods on that path."
+msgstr "Alterar a rota move todos os métodos desse caminho."
+
+msgctxt "EndpointFields"
+msgid "Parameters"
+msgstr "Parâmetros"
+
+msgctxt "EndpointFields"
+msgid "Path-level parameters"
+msgstr "Parâmetros compartilhados do caminho"
+
+msgctxt "EndpointFields"
+msgid "Request body"
+msgstr "Corpo da requisição"
+
+msgctxt "EndpointFields"
+msgid "Responses"
+msgstr "Respostas"
+
+msgctxt "EndpointFields"
+msgid "Unnamed parameter"
+msgstr "Parâmetro sem nome"
+
+msgctxt "EndpointFields"
+msgid "Add parameter"
+msgstr "Adicionar parâmetro"
+
+msgctxt "EndpointFields"
+msgid "Parameter name"
+msgstr "Nome do parâmetro"
+
+msgctxt "EndpointFields"
+msgid "Set name"
+msgstr "Definir nome"
+
+msgctxt "EndpointFields"
+msgid "Location"
+msgstr "Localização"
+
+msgctxt "EndpointFields"
+msgid "Type"
+msgstr "Tipo"
+
+msgctxt "EndpointFields"
+msgid "Required"
+msgstr "Obrigatório"
+
+msgctxt "EndpointFields"
+msgid "Schema"
+msgstr "Esquema"
+
+msgctxt "EndpointFields"
+msgid "Example"
+msgstr "Exemplo"
+
+msgctxt "EndpointFields"
+msgid "Default"
+msgstr "Padrão"
+
+msgctxt "EndpointFields"
+msgid "Add media type"
+msgstr "Adicionar tipo de mídia"
+
+msgctxt "EndpointFields"
+msgid "Set media type"
+msgstr "Definir tipo de mídia"
+
+msgctxt "EndpointFields"
+msgid "Named examples"
+msgstr "Exemplos nomeados"
+
+msgctxt "EndpointFields"
+msgid "Remove from draft"
+msgstr "Remover do rascunho"
+
+msgctxt "FragmentEditor"
+msgid "Save field"
+msgstr "Salvar campo"
+
+msgctxt "FragmentEditor"
+msgid "Remove from draft"
+msgstr "Remover do rascunho"
+
+msgctxt "Design"
+msgid "Endpoint fields"
+msgstr "Campos do endpoint"
+
+msgctxt "Design"
+msgid "All fields"
+msgstr "Todos os campos"
+
+msgctxt "Design"
+msgid "Enter a route starting with / and enclose path parameters in braces."
+msgstr "Insira uma rota que comece com / e coloque os parâmetros de caminho entre chaves."
+
+msgctxt "Design"
+msgid "Enter one valid JSON or YAML value."
+msgstr "Insira um valor JSON ou YAML válido."
+
+msgctxt "Design"
+msgid "Enter a media type such as application/json."
+msgstr "Insira um tipo de mídia, como application/json."
+
+msgctxt "Design"
+msgid "Add endpoint"
+msgstr "Adicionar endpoint"
+
+msgctxt "ContractSplit"
+msgid "No contract problems found."
+msgstr "Nenhum problema encontrado no contrato."
+
 msgctxt "ErrorBanner"
 msgid "Dismiss"
 msgstr "Dispensar"
@@ -172,8 +428,20 @@ msgid "1 warning"
 msgstr "1 aviso"
 
 msgctxt "DraftBar"
+msgid "1 info"
+msgstr "1 informação"
+
+msgctxt "DraftBar"
+msgid "{} info"
+msgstr "{} informações"
+
+msgctxt "DraftBar"
 msgid "Apply"
 msgstr "Aplicar"
+
+msgctxt "DraftBar"
+msgid "Ready to apply"
+msgstr "Pronto para aplicar"
 
 msgctxt "DraftBar"
 msgid "Checking…"
@@ -202,6 +470,38 @@ msgstr "{} erros"
 msgctxt "DraftBar"
 msgid "{} warnings"
 msgstr "{} avisos"
+
+msgctxt "ContractSplit"
+msgid "Resize validation findings"
+msgstr "Redimensionar painel de ocorrências"
+
+msgctxt "DiagnosticGroupView"
+msgid "Warnings"
+msgstr "Avisos"
+
+msgctxt "DiagnosticGroupView"
+msgid "1 warning"
+msgstr "1 aviso"
+
+msgctxt "DiagnosticGroupView"
+msgid "{} warnings"
+msgstr "{} avisos"
+
+msgctxt "DiagnosticGroupView"
+msgid "1 finding"
+msgstr "1 ocorrência"
+
+msgctxt "DiagnosticGroupView"
+msgid "{} findings"
+msgstr "{} ocorrências"
+
+msgctxt "DiagnosticGroupView"
+msgid "Syntax error"
+msgstr "Erro de sintaxe"
+
+msgctxt "DraftBar"
+msgid "Showing the first 200 findings."
+msgstr "Exibindo as primeiras 200 ocorrências."
 
 msgctxt "FieldLine"
 msgid "1 item"
@@ -484,8 +784,8 @@ msgid "\"{}\" has an unapplied draft. Apply or discard it in Source first. Nothi
 msgstr "\"{}\" tem um rascunho não aplicado. Aplique ou descarte em Fonte antes. Nada foi salvo."
 
 msgctxt "Tr"
-msgid "The contract of \"{}\" has errors, listed in Source. Nothing was saved."
-msgstr "O contrato de \"{}\" tem erros, listados em Fonte. Nada foi salvo."
+msgid "The contract of \"{}\" uses an unsupported OpenAPI version. Nothing was saved."
+msgstr "O contrato de \"{}\" usa uma versão OpenAPI não suportada. Nada foi salvo."
 
 msgctxt "ManageMenu"
 msgid "Project details"

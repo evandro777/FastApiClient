@@ -21,6 +21,7 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
         send_state: Arc::default(),
         view_key: Arc::default(),
         cache_epochs: Arc::default(),
+        openapi_session: Rc::default(),
     };
     ui.set_tree_rows(c.tree.clone().into());
     wire(&ui, &c, Settings::default());
@@ -50,6 +51,7 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
 
     creation(&ui, &c);
     contract_drafts(&ui, &c);
+    openapi_workspace(&ui, &c, events);
     case_values(&ui, &c);
     contract_steps(&ui, &c);
     contract_body(&ui, &c);
@@ -190,6 +192,7 @@ fn url_preview_uses_unsaved_editor_without_flushing() {
         send_state: Arc::default(),
         view_key: Arc::default(),
         cache_epochs: Arc::default(),
+        openapi_session: Rc::default(),
     };
     ui.set_tree_rows(c.tree.clone().into());
     wire(&ui, &c, Settings::default());
@@ -259,6 +262,7 @@ pub fn request_switch_keeps_responses(events: &Receiver<Box<dyn FnOnce() + Send>
         send_state: Arc::default(),
         view_key: Arc::default(),
         cache_epochs: Arc::default(),
+        openapi_session: Rc::default(),
     };
     wire(&ui, &c, Settings::default());
 
@@ -643,7 +647,7 @@ fn creation(ui: &Main, c: &Ctx) {
     assert_eq!(ui.get_selected_name(), "Root");
 }
 
-/// Typing in Source only dirties the project, and nothing is published while a draft or errors are there.
+/// Typing in Source only dirties the project; drafts and unsupported versions block export.
 fn contract_drafts(ui: &Main, c: &Ctx) {
     let mut project = Project::new("Contract");
     let valid = serde_json::json!({"openapi": "3.1.0", "info": {"title": "T", "version": "1"}, "paths": {}});
@@ -681,14 +685,154 @@ fn contract_drafts(ui: &Main, c: &Ctx) {
         project.openapi = Some(serde_json::json!({"openapi": "3.1.0"}));
     }
     transfer::run(ui, c);
-    assert_eq!(ui.get_transfer_kind(), 26);
-    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
-    c.app.borrow_mut().ws.projects[0].openapi = Some(valid);
-    transfer::run(ui, c);
+    assert_eq!(ui.get_transfer_kind(), 1);
     assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+    c.app.borrow_mut().ws.projects[0].openapi = Some(serde_json::json!({"openapi": "2.0"}));
+    ui.set_transfer_format(1);
+    transfer::run(ui, c);
+    assert_eq!(ui.get_transfer_kind(), 26);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 1);
+
+    c.app.borrow_mut().ws.projects[0].openapi = Some(valid);
+    ui.set_transfer_format(3);
+    transfer::run(ui, c);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 2);
     std::fs::remove_dir_all(dir).unwrap();
 
     contract_view::check_rejects_stale_results(ui);
+}
+
+fn openapi_workspace(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() + Send>>) {
+    use std::{
+        io::{BufRead, BufReader, Read, Write},
+        net::TcpListener,
+    };
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let remote = format!("http://{}/api", listener.local_addr().unwrap());
+    let document = serde_json::json!({
+        "openapi": "3.0.0",
+        "info": {"title": "Workspace", "version": "1"},
+        "servers": [{"url": "https://example.test/api"}, {"url": &remote}],
+        "security": [{"Bearer": []}],
+        "components": {"securitySchemes": {"Bearer": {"type": "http", "scheme": "bearer"}}},
+        "paths": {"/pets": {"post": {
+            "parameters": [{"in": "query", "name": "ids", "explode": false, "schema": {
+                "type": "array", "items": {"type": "integer"}
+            }}],
+            "requestBody": {"required": true, "content": {"application/json": {"example": {"name": "cat"}}}},
+            "responses": {"200": {"description": "OK"}}
+        }}}
+    });
+    let project = openapi::import(&document.to_string()).unwrap().0;
+    c.app.borrow_mut().ws = Workspace::new(vec![project.clone()]);
+    c.app.borrow_mut().ws.select_operation(0, 0);
+    refresh(ui, c, true);
+    assert_eq!(ui.get_project_options().row_data(0).unwrap(), "Workspace (OpenAPI)");
+    assert_eq!(ui.get_remote_value(), "https://example.test/api");
+    assert_eq!(ui.get_remote_options().row_data(1).unwrap(), remote.as_str());
+
+    ui.invoke_try_endpoint();
+    assert_eq!(ui.get_selected_kind(), 2);
+    assert_eq!(c.app.borrow().ws.projects[0].requests.len(), 1);
+    ui.invoke_endpoint_docs();
+    let state = ui.global::<ContractState>();
+    state.invoke_open(1);
+    state.invoke_rename_endpoint("/draft".into(), false);
+    assert_eq!(state.get_endpoint_route(), "/draft");
+    state.invoke_endpoint_section("parameters".into());
+    state.invoke_go("/paths/~1draft/post/parameters/0".into());
+    state.invoke_endpoint_field("name".into(), "itemIds".into());
+    ui.invoke_try_draft();
+    assert!(ui.get_testing_draft());
+    assert_eq!(ui.get_effective_url(), "https://example.test/api/draft");
+    let draft_key = c.openapi_session.borrow().draft.as_ref().unwrap().key();
+    assert_ne!(draft_key.project, project.id);
+    ui.invoke_set_remote(remote.as_str().into());
+    ui.invoke_set_authorization("test.session-token".into());
+    assert!(ui.get_authorized());
+    let mut row = c.tables[0].row_data(0).unwrap();
+    assert_eq!(row.key, "itemIds");
+    row.value = "not an array".into();
+    ui.invoke_kv_edited(0, 0, row.clone());
+    assert!(ui.get_query_issues().row_data(0).unwrap().contains("JSON array"));
+    row.value = "[1,2]".into();
+    ui.invoke_kv_edited(0, 0, row);
+    assert_eq!(ui.get_case_state(), 0);
+    ui.set_body_text(r#"{"name":"draft-only"}"#.into());
+    let server = std::thread::spawn(move || {
+        let (mut socket, _) = listener.accept().unwrap();
+        socket.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+        let mut input = BufReader::new(&mut socket);
+        let mut headers = String::new();
+        loop {
+            let mut line = String::new();
+            assert!(input.read_line(&mut line).unwrap() > 0);
+            if line == "\r\n" {
+                break;
+            }
+            headers.push_str(&line);
+        }
+        let mut body = vec![
+            0;
+            headers
+                .lines()
+                .find_map(|line| {
+                    line.to_ascii_lowercase()
+                        .strip_prefix("content-length:")?
+                        .trim()
+                        .parse()
+                        .ok()
+                })
+                .unwrap()
+        ];
+        input.read_exact(&mut body).unwrap();
+        assert!(headers.starts_with("POST /api/draft?itemIds=1,2 HTTP/1.1"));
+        assert!(
+            headers
+                .to_ascii_lowercase()
+                .contains("authorization: bearer test.session-token")
+        );
+        assert_eq!(body, br#"{"name":"draft-only"}"#);
+        // This location shares the origin but belongs to a different remote.
+        socket
+            .write_all(b"HTTP/1.1 302 Found\r\nLocation: /outside\r\nContent-Length: 0\r\nConnection: close\r\n\r\n")
+            .unwrap();
+    });
+    ui.invoke_send();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    while ui.get_sending() {
+        events
+            .recv_timeout(deadline.saturating_duration_since(Instant::now()))
+            .expect("draft Send completion")();
+    }
+    server.join().unwrap();
+    assert!(ui.get_request_log().contains("[redacted]"));
+    assert!(!ui.get_request_log().contains("test.session-token"));
+    assert!(ui.get_has_response());
+    {
+        let app = c.app.borrow();
+        assert_eq!(app.ws.projects[0].openapi, project.openapi);
+        assert_eq!(app.ws.projects[0].requests, project.requests);
+        assert!(!fastapiclient_core::exchange::export(&app.ws.projects[0], true).contains("test.session-token"));
+    }
+    ui.invoke_leave_draft();
+    assert!(!ui.get_testing_draft());
+    assert_eq!(ui.get_remote_value(), "https://example.test/api");
+    assert!(
+        c.send_state
+            .lock()
+            .unwrap()
+            .responses
+            .iter()
+            .all(|saved| saved.key != draft_key)
+    );
+    state.invoke_apply(false);
+    assert!(c.app.borrow().ws.projects[0].requests[0].url.ends_with("/draft"));
+    state.invoke_open(0);
+    ui.invoke_try_endpoint();
+    assert!(!ui.get_has_response());
+    assert_eq!(ui.get_url(), "https://example.test/api/draft");
 }
 
 /// The state follows the editor before anything is saved, and a path value stays with its case.

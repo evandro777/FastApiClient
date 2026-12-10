@@ -102,6 +102,7 @@ component KeyValueHead inherits Rectangle {
 export component KeyValueTable inherits ScrollView {
     in property <[KeyValueRow]> rows;
     in property <[string]> var-names;
+    in property <[string]> issues;
     callback edited(int, KeyValueRow);
     callback removed(int);
 
@@ -109,12 +110,21 @@ export component KeyValueTable inherits ScrollView {
         alignment: start;
         spacing: 4px;
         KeyValueHead { }
-        for row[i] in root.rows: KeyValueLine {
-            index: i;
-            data: row;
-            var-names: root.var-names;
-            edited(n, r) => { root.edited(n, r); }
-            removed(n) => { root.removed(n); }
+        for row[i] in root.rows: VerticalLayout {
+            spacing: 2px;
+            KeyValueLine {
+                index: i;
+                data: row;
+                var-names: root.var-names;
+                edited(n, r) => { root.edited(n, r); }
+                removed(n) => { root.removed(n); }
+            }
+            if i < root.issues.length && root.issues[i] != "": Text {
+                text: root.issues[i];
+                wrap: word-wrap;
+                color: Family.danger;
+                font-size: Family.caption;
+            }
         }
     }
 }
