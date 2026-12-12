@@ -593,9 +593,7 @@ pub fn render(document: &Value) -> String {
 
     operations.sort_by_key(|operation| tags.iter().position(|tag| tag == &operation.1[0]).unwrap_or(usize::MAX));
     let mut previous_tag = None;
-    for (index, (id, operation_tags, path, method, summary, inherited_parameters, path_servers, operation)) in
-        operations.into_iter().enumerate()
-    {
+    for (id, operation_tags, path, method, summary, inherited_parameters, path_servers, operation) in operations {
         if previous_tag.as_ref() != operation_tags.first() {
             html.push_str(&format!("<h2>{}</h2>", escape(&operation_tags[0])));
             previous_tag = operation_tags.first().cloned();
