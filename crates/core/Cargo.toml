@@ -8,7 +8,7 @@ publish.workspace = true
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-code-edit = { path = "../../../FastEdit/crates/code-edit" }
+code-edit = { git = "https://github.com/evandro777/FastCodeEdit", tag = "v0.1.0" }
 enumset = "1"
 jsonschema = { version = "0.65", default-features = false, features = ["arbitrary-precision"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

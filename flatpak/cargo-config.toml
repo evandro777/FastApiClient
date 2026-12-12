@@ -3,3 +3,10 @@ replace-with = "vendored-sources"
 
 [source.vendored-sources]
 directory = "vendor"
+
+# The shared editor (FastCodeEdit) is a git dependency: `cargo vendor` copies it too. Keep `tag` in step with the
+# three `code-edit` entries in the crates' Cargo.toml.
+[source."git+https://github.com/evandro777/FastCodeEdit?tag=v0.1.0"]
+git = "https://github.com/evandro777/FastCodeEdit"
+tag = "v0.1.0"
+replace-with = "vendored-sources"
