@@ -16,11 +16,80 @@ Landing page: <https://evandro777.github.io/FastApiClient/> (published by the Fl
 ## Features
 
 - **Build and organize requests.** Create projects and nested folders, then add requests with a method, URL, query parameters, headers, authentication and a body. Select a request to duplicate it from its row action. Shared headers and authentication can be set for a project or folder.
-- **Reuse values.** Define variables in environments and use them across requests. Preview a resolved URL before sending; it includes enabled query parameters and uses cached response values when available. Requests can use dates, ask for input while sending, or take values from another request's JSON response, which supports common token and dependent-request workflows.
+- **Reuse values.** Define variables in environments and use them across requests. Preview a resolved URL before sending; it includes enabled query parameters and uses cached response values when available. Requests can use dates, ask for input while sending, or take values from another request's JSON response, which supports common token and dependent-request workflows (see [Variables and functions](#variables-and-functions)).
 - **Edit and inspect data.** Edit JSON and XML with syntax colors, validation and formatting. Choose 2 or 4 spaces for editor indentation and request formatting. Press Ctrl+/ (or use the right-click menu) to comment or uncomment lines in JSON bodies and environments. View responses as received or in a formatted view, inspect response headers and the request that was sent, and search or copy response text. Recent responses remain available as you move between requests during the session.
 - **HTTPS.** In the AppImage and in builds of your own, certificates are checked against the system's certificate authorities, so a company or `mkcert` authority installed there works. The Flatpak does not see authorities you installed: see [Flatpak and your own certificate authority](#flatpak-and-your-own-certificate-authority).
-- **Import and export.** Import projects from FastApiClient files, Insomnia v5 exports, or local OpenAPI 3.0/3.1 JSON and YAML files. OpenAPI imports retain the source document and create one request (a case) per operation. The sidebar lists operations by tag with their cases beneath, and other requests under **Unbound requests**. Selecting an operation shows its documentation and offers **New case**; the header offers **Preview docs** and **Export docs**. A case takes its method and route from the operation and keeps its own base address, path values, query, headers, body and auth. It shows **Ready**, **Needs values** or **Cannot send yet**, with the reasons; credentials come from the case or the session's **Authorize** control. A new case with a JSON request body starts with the contract's example, or else with empty values shaped like its schema (XML only from a text example); review it before sending. A case with no body offers **Fill from contract** in its Body tab. A sample over 64 KiB or containing `{{` is left out. Parameters shared through `$ref` inside the document are read, and server variables take their defaults (choose **Remote** for a different base address). Cases imported before this stay as they were; **New case** makes an up-to-date one. An unbound request can be moved in with **Attach to operation…** or **Add to contract…** (**Add request to a contract…** in the project's ⋯ menu when there is no contract yet). Only names are written to the contract, never values, credentials or the server. **Delete operation…** keeps its cases as unbound requests or deletes them. Each of these shows a review first, and none works while a draft is unapplied or the contract has errors. Export the contract as OpenAPI JSON or YAML (an untouched document in its original format is saved as imported). **Design** and **Source** edit the whole contract: Design walks it field by field (API info, servers, operations, paths, components, security), Source edits the JSON or YAML text. Both change one draft, saved automatically, even while it is invalid; **Apply** commits any parseable OpenAPI 3.0/3.1 draft, even if validation findings remain, and **Discard draft** drops it. Syntax errors and unsupported versions prevent Apply. **Problems** groups validation findings by path with separate error and warning counts. Editing in Design rewrites the draft text, which drops YAML comments and your key order. Cases follow a renamed route; if an operation with cases is gone, Apply asks before leaving them unbound. Export requires the draft to be applied and the contract to use a supported version; validation findings do not block it. **Preview docs** marks a draft as one. **Project details** opens the API info. Export an OpenAPI project as a self-contained HTML reference and open it in a browser. The HTML works offline and does not run document scripts or load external references. Contract examples and extensions are included, so review them before sharing. To design an API from scratch, choose **Add OpenAPI contract** in the project's ⋯ menu. The API and operation descriptions are Markdown: raw HTML shows as text, images are not loaded and only web, mail and in-page links are links in the HTML (in the app, only web links open). The app shows a description with headings, tables or images as its source text.
+- **Import and export.** Import projects from FastApiClient files, Insomnia v5 exports, or local OpenAPI 3.0/3.1 JSON and YAML files. OpenAPI imports retain the source document and create one request (a case) per operation. The sidebar lists operations by tag with their cases beneath, and other requests under **Unbound requests**. Selecting an operation shows its documentation and offers **New case**; the header offers **Preview docs** and **Export docs**. A case takes its method and route from the operation and keeps its own base address, path values, query, headers, body and auth. It shows **Ready**, **Needs values** or **Cannot send yet**, with the reasons; credentials come from the case or the session's **Authorize** control. A new case with a JSON request body starts with the contract's example, or else with empty values shaped like its schema (XML only from a text example); review it before sending. A case with no body offers **Fill from contract** in its Body tab. A sample over 64 KiB or containing `{{` is left out. Parameters shared through `$ref` inside the document are read, and server variables take their defaults (choose **Remote** for a different base address). Cases imported before this stay as they were; **New case** makes an up-to-date one. An unbound request can be moved in with **Attach to operation…** or **Add to contract…** (**Add request to a contract…** in the project's ⋯ menu when there is no contract yet). Only names are written to the contract, never values, credentials or the server. **Delete operation…** keeps its cases as unbound requests or deletes them. Each of these shows a review first, and none works while a draft is unapplied or the contract has errors. Export the contract as OpenAPI JSON or YAML (an untouched document in its original format is saved as imported). **Design** and **Source** edit the whole contract: Design walks it field by field (API info, servers, operations, paths, components, security), Source edits the JSON or YAML text. Both change one draft, saved automatically, even while it is invalid; **Apply** commits any parseable OpenAPI 3.0/3.1 draft, even if validation findings remain, and **Discard draft** drops it. Syntax errors and unsupported versions prevent Apply. **Problems** groups validation findings by path with separate error and warning counts. Editing in Design rewrites the draft text, which drops YAML comments and your key order. Cases follow a renamed route; if an operation with cases is gone, Apply asks before leaving them unbound. Export requires the draft to be applied and the contract to use a supported version; validation findings do not block it. **Preview docs** marks a draft as one. **Project details** opens the API info. Export an OpenAPI project as a self-contained HTML reference and open it in a browser. The HTML groups operations by tag in expandable rows, shows compact parameter descriptions, request bodies and response examples, highlights JSON, lets you hide navigation, and works offline and does not run document scripts or load external references. Expand the details you need before printing. Contract examples and extensions are included, so review them before sharing. To design an API from scratch, choose **Add OpenAPI contract** in the project's ⋯ menu. The API and operation descriptions are Markdown: raw HTML shows as text, images are not loaded and only web, mail and in-page links are links in the HTML (in the app, only web links open). The app shows a description with headings, tables or images as its source text.
 - **Linux desktop app.** English and Portuguese interface, light and dark themes, and a resizable one-window layout.
+
+## Variables and functions
+
+Write `{{ ... }}` in the URL, query parameters, headers, authentication fields, body or body file path. Typing `{{` suggests variables and functions; in a single-line field, Ctrl+Space lists them all. **Preview URL** shows the resolved URL without sending anything, so prompts and responses not fetched yet stay unresolved there. On Send, an expression that cannot be resolved is sent as written and listed under **Undefined variables**.
+
+### Environment variables
+
+An environment is a JSON object. Choose the active one per project:
+
+```jsonc
+{
+  "host": "api.example.com",  // comments are allowed
+  "user": { "id": 42 },
+  "ids": [10, 20]
+}
+```
+
+`https://{{host}}/users/{{user.id}}` becomes `https://api.example.com/users/42`, and `{{ids.1}}` is `20`. A variable's value is inserted as it is: expressions inside it are not resolved again.
+
+### Dates
+
+| Expression | Example result |
+| --- | --- |
+| `{{ $date }}` | `2026-03-31T10:30:00-03:00` |
+| `{{ $date \| unix }}` | `1774963800` |
+| `{{ $date \| format('%d/%m/%Y %H:%M') }}` | `31/03/2026 10:30` |
+| `{{ $date \| add('-60 days') }}` | `2026-01-30T10:30:00-03:00` |
+| `{{ $date \| add('-1 month') \| format('%Y-%m-%d') }}` | `2026-02-28` |
+
+The time is your local time. `add` takes seconds, minutes, hours, days, weeks, months or years, and can be repeated. `unix` or `format` must come last. Format codes are the [`strftime` ones](https://docs.rs/chrono/latest/chrono/format/strftime/index.html); a mask cannot contain `|`. A URL path takes the text as it is, so keep `/` and spaces for query parameters, headers or the body.
+
+### Prompt: ask while sending
+
+```text
+{{ $prompt('Label', 'Description', 'Default value') }}
+```
+
+Send opens a dialog and inserts your answer. Only the label is required, and all three are quoted text. The same expression used several times in one Send is asked once. The next Send in the same project suggests your last answer for that label; answers are kept only until you close the app. Cancel stops the Send. Example: `https://{{host}}/orders/{{ $prompt('Order id') }}`.
+
+### Chaining: use another request's response
+
+```text
+{{ $response('Request name', '$.path', max_age) }}
+```
+
+For a login flow, create a request named `Login` that returns:
+
+```json
+{ "access_token": "abc123", "expires_in": 3600 }
+```
+
+Then set another request's **Bearer** token to:
+
+```text
+{{ $response('Login', '$.access_token', '$.expires_in') }}
+```
+
+Sending that request sends `Login` first if there is no usable response, then uses the token.
+
+- The path reads the JSON body: `$.data.id`, `$.items[0].name`, or `$` for the whole body. Wildcards and filters are not supported.
+- `max_age` is optional. It is a number of seconds (`'300'`), a path in the same response (`'$.expires_in'`) or an environment variable holding the seconds (`'token_ttl'`). `'0'`, or a value that cannot be read, fetches again on every Send. Without it, the response is reused for as long as it is kept.
+- Responses are kept in memory only. Editing the project, changing the environment or closing the app discards them.
+- `Login` must answer with a 2xx status and a JSON body up to 1 MiB.
+- A dependency can depend on another, up to 4 levels; loops are reported.
+- The name must match exactly. If two requests share it, top-level requests win over those in folders, so keep names unique.
+
+### Shared headers and authentication
+
+Headers and authentication set on a project or folder apply to the requests inside it. The closest level wins: request, then folder, then project. An `Authorization` header written by hand wins over the **Auth** tab.
 
 ## Install
 
