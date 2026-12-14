@@ -1,4 +1,5 @@
 import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
+import { MarkdownContent, ViewBlock } from "@fast-markdown/mdview.slint";
 import { AlertIcon, CloseButton, FilterBar, GhostButton, LabeledIconButton, SearchBox,StepButton, TabBar, TabItem } from "controls.slint";
 import { CodeEdit, CodeEditing } from "code-edit.slint";
 import { EnvEditor } from "env-editor.slint";
@@ -24,7 +25,7 @@ export struct Validation { kind: int, detail: string, character: string, line: i
 export struct Found { start: int, end: int, index: int, total: int }
 
 // One section of an operation's documentation; `section` is a `Tr.doc-heading` number.
-export struct DocBlock { section: int, text: string }
+export struct DocBlock { section: int, blocks: [ViewBlock] }
 
 // Strings built in Rust go through this global (never `format!` user-visible text in Rust).
 export global Tr {
@@ -514,7 +515,7 @@ export component Main inherits Window {
     in property <[DocBlock]> operation-docs;
     in-out property <string> docs-error;
     in property <string> operation-summary;
-    in property <styled-text> operation-description;
+    in property <[ViewBlock]> operation-description;
     in property <bool> has-operation-description;
     callback open-link(string);
     callback add-contract();
@@ -913,7 +914,9 @@ export component Main inherits Window {
                     if root.operation-has-case: Button { text: @tr("Try"); primary: true; clicked => { root.try-endpoint(); } }
                 }
                 docs-scroll := ScrollView {
+                    width: parent.width;
                     vertical-stretch: 1;
+                    content-width: self.visible-width;
                     VerticalLayout {
                         alignment: start;
                         spacing: 6px;
@@ -932,14 +935,10 @@ export component Main inherits Window {
                             selection-background-color: Palette.selection-background;
                             selection-foreground-color: Palette.selection-foreground;
                         }
-                        if root.has-operation-description: StyledText {
+                        if root.has-operation-description: MarkdownContent {
                             width: docs-scroll.visible-width - 8px;
-                            text: root.operation-description;
-                            selectable: true;
-                            default-color: Palette.foreground;
-                            link-color: Palette.accent-background;
-                            selection-background-color: Palette.selection-background;
-                            selection-foreground-color: Palette.selection-foreground;
+                            blocks: root.operation-description;
+                            font-family: CodeEditing.monospace-family;
                             link-clicked(url) => { root.open-link(url); }
                         }
                         for block in root.operation-docs: VerticalLayout {
@@ -948,16 +947,11 @@ export component Main inherits Window {
                                 text: Tr.doc-heading(block.section);
                                 font-weight: Family.section-weight;
                             }
-                            TextInput {
+                            MarkdownContent {
                                 width: docs-scroll.visible-width - 8px;
-                                text: block.text;
-                                read-only: true;
-                                single-line: false;
-                                wrap: word-wrap;
+                                blocks: block.blocks;
                                 font-family: CodeEditing.monospace-family;
-                                color: Palette.foreground;
-                                selection-background-color: Palette.selection-background;
-                                selection-foreground-color: Palette.selection-foreground;
+                                link-clicked(url) => { root.open-link(url); }
                             }
                         }
                     }

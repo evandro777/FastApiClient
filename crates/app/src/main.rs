@@ -11,7 +11,7 @@ use fastapiclient_core::{
     workspace::{Deleted, Kind, Node, Sel, Workspace},
 };
 use serde_json::Value;
-use slint::{Model, ModelRc, SharedString, StyledText, VecModel};
+use slint::{Model, ModelRc, SharedString, VecModel};
 use std::{
     cell::RefCell,
     collections::{HashMap, HashSet},
@@ -35,6 +35,7 @@ mod fixtures;
 mod highlight;
 mod history;
 mod instance;
+mod mdview;
 mod openapi_session;
 mod payload;
 mod sending;
@@ -795,7 +796,7 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
                 } else {
                     blocks.push(DocBlock {
                         section,
-                        text: text.into(),
+                        blocks: ModelRc::new(VecModel::from(mdview::blocks(&text))),
                     });
                 }
             }
@@ -803,9 +804,7 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
         ui.set_operation_summary(summary.into());
         ui.set_has_operation_description(!description.is_empty());
         // shortcut: Slint styles a subset, so a heading, table or image shows the source; translate those if asked.
-        ui.set_operation_description(
-            StyledText::from_markdown(description).unwrap_or_else(|_| StyledText::from_plain_text(description)),
-        );
+        ui.set_operation_description(ModelRc::new(VecModel::from(mdview::blocks(description))));
         ui.set_operation_method(method.into());
         ui.set_operation_path(path.into());
         ui.set_operation_docs(ModelRc::new(VecModel::from(blocks)));

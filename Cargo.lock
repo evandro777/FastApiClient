@@ -1128,10 +1128,23 @@ dependencies = [
 ]
 
 [[package]]
+name = "fast-markdown-core"
+version = "0.1.0"
+dependencies = [
+ "code-edit",
+ "pulldown-cmark",
+]
+
+[[package]]
+name = "fast-markdown-slint"
+version = "0.1.0"
+
+[[package]]
 name = "fastapiclient"
 version = "0.3.2"
 dependencies = [
  "code-edit-slint",
+ "fast-markdown-slint",
  "fastapiclient-core",
  "rfd",
  "roxmltree",
@@ -1148,6 +1161,7 @@ dependencies = [
  "chrono",
  "code-edit",
  "enumset",
+ "fast-markdown-core",
  "jsonschema",
  "pulldown-cmark",
  "roas",

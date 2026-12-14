@@ -803,6 +803,18 @@ msgctxt "CodeEdit"
 msgid "Copy"
 msgstr "Copiar"
 
+msgctxt "BlockView"
+msgid "Copy"
+msgstr "Copiar"
+
+msgctxt "BlockView"
+msgid "Copied"
+msgstr "Copiado"
+
+msgctxt "BlockView"
+msgid "Page break"
+msgstr "Quebra de página"
+
 msgctxt "CodeEdit"
 msgid "Paste"
 msgstr "Colar"

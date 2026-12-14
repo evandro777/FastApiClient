@@ -283,7 +283,7 @@ pub fn workspace(mode: usize) -> Workspace {
         if mode != 0 {
             document["paths"]["/pets/{petId}"]["get"] = serde_json::json!({
                 "summary": "Get pet",
-                "description": "Fetch a pet by its **catalog identifier**. See the [guide](https://example.test/guide).\n\n- Uses `petId`\n- Returns *one* pet",
+                "description": "Fetch a pet by its **catalog identifier**. See the [guide](https://example.test/guide).\n\n- Uses `petId`\n- Returns *one* pet\n\n| Field | Type | Description |\n| --- | --- | --- |\n| id | integer | Stable identifier |\n\n![private image](file:///etc/passwd)",
                 "parameters": [{"name": "petId", "in": "path", "required": true, "schema": {"type": "string"}, "example": "cat/one"}],
                 "responses": {"200": {"description": "The pet record."}, "404": {"description": "No matching pet."}}
             });
@@ -293,7 +293,7 @@ pub fn workspace(mode: usize) -> Workspace {
             let get = &mut document["paths"]["/pets/{petId}"]["get"];
             get["tags"] = serde_json::json!(["Pets"]);
             get["description"] = format!(
-                "{}\n\n- **Bold** item\n- [Link](https://example.test/guide)",
+                "{}\n\n- **Bold** item\n- [Link](https://example.test/guide)\n\n| Field | Type |\n| --- | --- |\n| id | integer |\n\n![private image](file:///etc/passwd)",
                 "Fetch a pet by its catalog identifier. A long description has to wrap inside the page. ".repeat(4)
             )
             .into();

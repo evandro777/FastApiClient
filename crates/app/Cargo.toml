@@ -14,6 +14,7 @@ serde_json = "1"
 roxmltree = "0.21"
 # The editor shared with the other Fast apps.
 code-edit-slint = { git = "https://github.com/evandro777/FastCodeEdit", tag = "v0.1.0" }
+fast-markdown-slint = { path = "../../../FastMarkdown/crates/slint" }
 # The file chooser of the import dialog, through the xdg-desktop-portal (works inside the Flatpak). No GTK, no wayland
 # parent-window support: the dialog is not modal, which is fine here.
 rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
@@ -23,4 +24,5 @@ x11rb = "0.13"
 
 [build-dependencies]
 code-edit-slint = { git = "https://github.com/evandro777/FastCodeEdit", tag = "v0.1.0", default-features = false }
+fast-markdown-slint = { path = "../../../FastMarkdown/crates/slint", default-features = false }
 slint-build = "1.19"

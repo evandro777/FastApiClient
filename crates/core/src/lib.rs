@@ -12,6 +12,8 @@ pub mod insomnia;
 pub mod model;
 pub mod openapi;
 pub mod openapi_html;
+pub use fast_markdown_core::highlight;
+pub use fast_markdown_core::markdown;
 pub mod resolve;
 pub mod settings;
 pub mod store;
