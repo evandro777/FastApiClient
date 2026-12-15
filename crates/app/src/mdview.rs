@@ -39,6 +39,25 @@ pub(crate) fn blocks(source: &str) -> Vec<ViewBlock> {
     markdown::blocks(source).into_iter().map(view_block).collect()
 }
 
+pub(crate) fn code_block(source: &str, lang: &str) -> Vec<ViewBlock> {
+    vec![view_block(markdown::Block {
+        kind: Kind::Code,
+        text: source.to_owned(),
+        url: String::new(),
+        lang: lang.to_owned(),
+        depth: 0,
+        alert: 0,
+        joins: false,
+        width: 0,
+        halign: 0,
+        link: String::new(),
+        anchor: String::new(),
+        html: false,
+        rows: vec![],
+        align: vec![],
+    })]
+}
+
 fn view_block(block: markdown::Block) -> ViewBlock {
     let (kind, level) = match block.kind {
         Kind::Text | Kind::Alert => (0, 0),

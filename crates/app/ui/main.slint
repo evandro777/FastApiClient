@@ -24,19 +24,29 @@ export struct Validation { kind: int, detail: string, character: string, line: i
 // A match of the response search: byte offsets into the shown text, and its place among `total` matches.
 export struct Found { start: int, end: int, index: int, total: int }
 
-// One section of an operation's documentation; `section` is a `Tr.doc-heading` number.
-export struct DocBlock { section: int, blocks: [ViewBlock] }
+export struct DocExample {
+    name: string, description: [ViewBlock], value: [ViewBlock], value-text: string, value-inline: bool, value-width: int,
+    external-url: string, reference: string
+}
+export struct DocMedia { media-type: string, examples: [DocExample], has-examples: bool, schema: [ViewBlock], reference: string }
+export struct DocParameter {
+    name: string, location: string, type-label: string, required: bool, deprecated: bool,
+    description: [ViewBlock], examples: [DocExample], default-value: [ViewBlock], default-value-text: string,
+    default-value-inline: bool, default-value-width: int, schema: [ViewBlock], reference: string
+}
+export struct DocResponse { status: string, description: [ViewBlock], media: [DocMedia], has-examples: bool, reference: string }
+export struct DocSecurity { name: string, details: string }
+export struct DocRequirement { schemes: [DocSecurity] }
+export struct DocServer { url: string, description: [ViewBlock] }
 
 // Strings built in Rust go through this global (never `format!` user-visible text in Rust).
 export global Tr {
-    public pure function doc-heading(section: int) -> string {
-        if section == 1 { return @tr("Parameters (* required)"); }
-        if section == 2 { return @tr("Request body"); }
-        if section == 3 { return @tr("Responses"); }
-        if section == 4 { return @tr("Security"); }
-        if section == 5 { return @tr("Servers"); }
-        if section == 6 { return @tr("External references (not loaded)"); }
-        return "";
+    public pure function doc-location(location: string) -> string {
+        if location == "path" { return @tr("Path"); }
+        if location == "query" { return @tr("Query"); }
+        if location == "header" { return @tr("Header"); }
+        if location == "cookie" { return @tr("Cookie"); }
+        return location;
     }
     public pure function payload-validation(body-type: int, result: Validation) -> string {
         if result.kind == 11 { return @tr("Not checked: payload exceeds 64 KiB."); }
@@ -512,7 +522,26 @@ export component Main inherits Window {
     in property <string> operation-method;
     in property <string> operation-path;
     in property <bool> operation-has-case;
-    in property <[DocBlock]> operation-docs;
+    in property <[DocParameter]> operation-parameters;
+    in property <bool> operation-has-body;
+    in property <bool> operation-body-required;
+    in property <[ViewBlock]> operation-body-description;
+    in property <[DocMedia]> operation-body-media;
+    in property <bool> operation-body-has-examples;
+    in property <string> operation-body-reference;
+    in property <[DocResponse]> operation-responses;
+    in property <[DocRequirement]> operation-security;
+    in property <bool> operation-security-defined;
+    in property <[DocServer]> operation-servers;
+    in property <[string]> operation-references;
+    in-out property <bool> operation-body-expanded: false;
+    in-out property <int> operation-body-schema-expanded: -1;
+    in-out property <int> operation-parameter-expanded: -1;
+    in-out property <int> operation-response-expanded: -1;
+    in-out property <int> operation-schema-response-expanded: -1;
+    in-out property <int> operation-schema-media-expanded: -1;
+    in property <string> operation-id;
+    in property <bool> operation-deprecated;
     in-out property <string> docs-error;
     in property <string> operation-summary;
     in property <[ViewBlock]> operation-description;
@@ -919,9 +948,9 @@ export component Main inherits Window {
                     content-width: self.visible-width;
                     VerticalLayout {
                         alignment: start;
-                        spacing: 6px;
+                        spacing: Family.gap-m;
                         padding-right: 8px;
-                        if root.operation-docs.length == 0 && root.operation-summary == "" && !root.has-operation-description: Text {
+                        if root.operation-parameters.length == 0 && !root.operation-has-body && root.operation-responses.length == 0 && !root.operation-security-defined && root.operation-servers.length == 0 && root.operation-references.length == 0 && root.operation-summary == "" && !root.has-operation-description: Text {
                             text: @tr("This operation has no documentation yet.");
                             color: Family.muted;
                         }
@@ -931,9 +960,24 @@ export component Main inherits Window {
                             read-only: true;
                             single-line: false;
                             wrap: word-wrap;
+                            font-size: Family.title;
+                            font-weight: Family.section-weight;
                             color: Palette.foreground;
                             selection-background-color: Palette.selection-background;
                             selection-foreground-color: Palette.selection-foreground;
+                        }
+                        if root.operation-id != "" || root.operation-deprecated: HorizontalLayout {
+                            spacing: Family.gap-m;
+                            if root.operation-id != "": TextInput {
+                                text: root.operation-id;
+                                read-only: true;
+                                font-family: CodeEditing.monospace-family;
+                                font-size: Family.caption;
+                                color: Family.muted;
+                                selection-background-color: Palette.selection-background;
+                                selection-foreground-color: Palette.selection-foreground;
+                            }
+                            if root.operation-deprecated: Text { text: @tr("Deprecated"); color: Family.warning; font-size: Family.caption; }
                         }
                         if root.has-operation-description: MarkdownContent {
                             width: docs-scroll.visible-width - 8px;
@@ -941,18 +985,281 @@ export component Main inherits Window {
                             font-family: CodeEditing.monospace-family;
                             link-clicked(url) => { root.open-link(url); }
                         }
-                        for block in root.operation-docs: VerticalLayout {
-                            spacing: 4px;
-                            Text {
-                                text: Tr.doc-heading(block.section);
-                                font-weight: Family.section-weight;
+                        if root.operation-parameters.length > 0: VerticalLayout {
+                            spacing: Family.gap-s;
+                            Text { text: @tr("Parameters"); font-weight: Family.section-weight; font-size: Family.title; }
+                            for parameter[i] in root.operation-parameters: VerticalLayout {
+                                spacing: Family.gap-s;
+                                Rectangle { height: 1px; background: Family.hairline; }
+                                HorizontalLayout {
+                                    spacing: Family.gap-m;
+                                    TextInput { text: parameter.name; read-only: true; horizontal-stretch: 0; font-family: CodeEditing.monospace-family; font-weight: Family.section-weight; color: Palette.foreground; selection-background-color: Palette.selection-background; selection-foreground-color: Palette.selection-foreground; }
+                                    Text { text: Tr.doc-location(parameter.location); horizontal-stretch: 0; color: Family.muted; }
+                                    if parameter.type-label != "": Text { text: parameter.type-label; horizontal-stretch: 0; color: Family.muted; }
+                                    if parameter.required: Text { text: @tr("Required"); horizontal-stretch: 0; color: Family.warning; font-size: Family.caption; }
+                                    if parameter.deprecated: Text { text: @tr("Deprecated"); horizontal-stretch: 0; color: Family.warning; font-size: Family.caption; }
+                                    if parameter.schema.length > 0: Rectangle { horizontal-stretch: 1; min-width: 0px; }
+                                    if parameter.schema.length > 0: GhostButton {
+                                        text: root.operation-parameter-expanded == i ? @tr("Hide details") : @tr("Schema");
+                                        clicked => { root.operation-parameter-expanded = root.operation-parameter-expanded == i ? -1 : i; }
+                                    }
+                                }
+                                if parameter.reference != "": TextInput { text: @tr("Reference not loaded: {}", parameter.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                if parameter.description.length > 0: MarkdownContent {
+                                    width: docs-scroll.visible-width - 16px;
+                                    padding-left: 0px;
+                                    padding-right: 0px;
+                                    padding-top: 0px;
+                                    padding-bottom: 0px;
+                                    blocks: parameter.description;
+                                    font-family: CodeEditing.monospace-family;
+                                    link-clicked(url) => { root.open-link(url); }
+                                }
+                                if parameter.default-value.length > 0: HorizontalLayout {
+                                    spacing: Family.gap-m;
+                                    alignment: start;
+                                    Text { text: @tr("Default"); horizontal-stretch: 0; color: Family.muted; }
+                                    if parameter.default-value-inline: TextInput {
+                                        text: parameter.default-value-text;
+                                        read-only: true;
+                                        single-line: true;
+                                        width: min(docs-scroll.visible-width - 120px, max(24px, (parameter.default-value-width - 56) * 1px));
+                                        horizontal-stretch: 0;
+                                        font-family: CodeEditing.monospace-family;
+                                        color: Family.info;
+                                        selection-background-color: Palette.selection-background;
+                                        selection-foreground-color: Palette.selection-foreground;
+                                    }
+                                    if !parameter.default-value-inline: MarkdownContent {
+                                        width: min(docs-scroll.visible-width - 32px, parameter.default-value-width * 1px);
+                                        horizontal-stretch: 0;
+                                        padding-left: 0px;
+                                        padding-right: 0px;
+                                        padding-top: 0px;
+                                        padding-bottom: 0px;
+                                        blocks: parameter.default-value;
+                                        font-family: CodeEditing.monospace-family;
+                                    }
+                                }
+                                for example in parameter.examples: VerticalLayout {
+                                    spacing: Family.gap-s;
+                                    alignment: start;
+                                    if example.value.length > 0 && example.value-inline: HorizontalLayout {
+                                        alignment: start;
+                                        spacing: Family.gap-m;
+                                        Text { text: example.name; color: Family.muted; }
+                                        TextInput {
+                                            text: example.value-text;
+                                            read-only: true;
+                                            single-line: true;
+                                            width: min(docs-scroll.visible-width - 120px, max(24px, (example.value-width - 56) * 1px));
+                                            horizontal-stretch: 0;
+                                            font-family: CodeEditing.monospace-family;
+                                            color: Family.info;
+                                            selection-background-color: Palette.selection-background;
+                                            selection-foreground-color: Palette.selection-foreground;
+                                        }
+                                    }
+                                    if example.value.length == 0 || !example.value-inline: Text { text: example.name; color: Family.muted; }
+                                    if example.description.length > 0: MarkdownContent {
+                                        width: docs-scroll.visible-width - 16px;
+                                        padding-left: 0px;
+                                        padding-right: 0px;
+                                        padding-top: 0px;
+                                        padding-bottom: 0px;
+                                        blocks: example.description;
+                                        font-family: CodeEditing.monospace-family;
+                                        link-clicked(url) => { root.open-link(url); }
+                                    }
+                                    if example.value.length > 0 && !example.value-inline: MarkdownContent {
+                                        width: min(docs-scroll.visible-width - 16px, example.value-width * 1px);
+                                        horizontal-stretch: 0;
+                                        padding-left: 0px;
+                                        padding-right: 0px;
+                                        padding-top: 0px;
+                                        padding-bottom: 0px;
+                                        blocks: example.value;
+                                        font-family: CodeEditing.monospace-family;
+                                    }
+                                    if example.external-url != "": TextInput { text: @tr("External example not loaded: {}", example.external-url); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                    if example.reference != "": TextInput { text: @tr("Reference not loaded: {}", example.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                }
+                                if parameter.schema.length > 0 && root.operation-parameter-expanded == i: MarkdownContent {
+                                    width: docs-scroll.visible-width - 16px;
+                                    blocks: parameter.schema;
+                                    font-family: CodeEditing.monospace-family;
+                                }
                             }
-                            MarkdownContent {
-                                width: docs-scroll.visible-width - 8px;
-                                blocks: block.blocks;
-                                font-family: CodeEditing.monospace-family;
-                                link-clicked(url) => { root.open-link(url); }
+                        }
+                        if root.operation-has-body: VerticalLayout {
+                            spacing: Family.gap-s;
+                            HorizontalLayout {
+                                spacing: Family.gap-m;
+                                Text { text: @tr("Request body"); font-weight: Family.section-weight; font-size: Family.title; }
+                                if root.operation-body-required: Text { text: @tr("Required"); color: Family.warning; font-size: Family.caption; }
+                                if root.operation-body-has-examples: GhostButton {
+                                    text: root.operation-body-expanded ? @tr("Hide examples") : @tr("Examples");
+                                    clicked => { root.operation-body-expanded = !root.operation-body-expanded; }
+                                }
                             }
+                            if root.operation-body-description.length > 0: MarkdownContent { width: docs-scroll.visible-width - 8px; blocks: root.operation-body-description; font-family: CodeEditing.monospace-family; link-clicked(url) => { root.open-link(url); } }
+                            if root.operation-body-reference != "": TextInput { text: @tr("Reference not loaded: {}", root.operation-body-reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                            if root.operation-body-media.length > 0: VerticalLayout {
+                                spacing: Family.gap-s;
+                                for media[j] in root.operation-body-media: VerticalLayout {
+                                    spacing: Family.gap-s;
+                                    HorizontalLayout {
+                                        spacing: Family.gap-m;
+                                        padding-left: 16px;
+                                        Text { text: media.media-type; font-weight: Family.section-weight; font-family: CodeEditing.monospace-family; vertical-alignment: center; }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        if media.schema.length > 0: VerticalLayout {
+                                            alignment: start;
+                                            GhostButton {
+                                                text: root.operation-body-schema-expanded == j ? @tr("Hide schema") : @tr("Schema");
+                                                clicked => { root.operation-body-schema-expanded = root.operation-body-schema-expanded == j ? -1 : j; }
+                                            }
+                                        }
+                                    }
+                                    if media.reference != "": TextInput { text: @tr("Reference not loaded: {}", media.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                    if root.operation-body-schema-expanded == j: MarkdownContent { width: docs-scroll.visible-width - 16px; blocks: media.schema; font-family: CodeEditing.monospace-family; }
+                                }
+                            }
+                            if root.operation-body-expanded: VerticalLayout {
+                                spacing: Family.gap-s;
+                                for media in root.operation-body-media: VerticalLayout {
+                                    spacing: Family.gap-s;
+                                    for example in media.examples: VerticalLayout {
+                                        spacing: Family.gap-s;
+                                        Text { text: example.name; color: Family.muted; }
+                                        if example.description.length > 0: MarkdownContent { width: docs-scroll.visible-width - 16px; blocks: example.description; font-family: CodeEditing.monospace-family; link-clicked(url) => { root.open-link(url); } }
+                                        if example.value.length > 0: MarkdownContent { width: docs-scroll.visible-width - 16px; blocks: example.value; font-family: CodeEditing.monospace-family; }
+                                        if example.external-url != "": TextInput { text: @tr("External example not loaded: {}", example.external-url); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                        if example.reference != "": TextInput { text: @tr("Reference not loaded: {}", example.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                    }
+                                }
+                            }
+                            if root.operation-body-media.length == 0 && root.operation-body-required: Text { text: @tr("No media types documented."); color: Family.muted; }
+                        }
+                        if root.operation-responses.length > 0: VerticalLayout {
+                            spacing: Family.gap-s;
+                            Text { text: @tr("Responses"); font-weight: Family.section-weight; font-size: Family.title; }
+                            for response[i] in root.operation-responses: VerticalLayout {
+                                spacing: Family.gap-s;
+                                Rectangle { height: 1px; background: Family.hairline; }
+                                HorizontalLayout {
+                                    spacing: Family.gap-m;
+                                    TextInput {
+                                        text: response.status;
+                                        read-only: true;
+                                        width: 72px;
+                                        font-family: CodeEditing.monospace-family;
+                                        font-weight: Family.section-weight;
+                                        color: Palette.foreground;
+                                        selection-background-color: Palette.selection-background;
+                                        selection-foreground-color: Palette.selection-foreground;
+                                    }
+                                    Rectangle { horizontal-stretch: 1; min-width: 0px; }
+                                    if response.has-examples: VerticalLayout {
+                                        alignment: start;
+                                        GhostButton {
+                                            text: root.operation-response-expanded == i ? @tr("Hide examples") : @tr("Examples");
+                                            clicked => {
+                                                if root.operation-response-expanded != i
+                                                    && ((root.operation-response-expanded >= 0 && root.operation-response-expanded != i)
+                                                        || (root.operation-schema-response-expanded >= 0 && root.operation-schema-response-expanded != i)) {
+                                                    root.operation-schema-response-expanded = -1;
+                                                    root.operation-schema-media-expanded = -1;
+                                                }
+                                                root.operation-response-expanded = root.operation-response-expanded == i ? -1 : i;
+                                            }
+                                        }
+                                    }
+                                }
+                                if response.description.length > 0: MarkdownContent {
+                                    width: docs-scroll.visible-width - 48px;
+                                    blocks: response.description;
+                                    font-family: CodeEditing.monospace-family;
+                                    padding-left: 72px;
+                                    padding-right: 0px;
+                                    padding-top: 0px;
+                                    padding-bottom: 0px;
+                                    link-clicked(url) => { root.open-link(url); }
+                                }
+                                if response.reference != "": TextInput { text: @tr("Reference not loaded: {}", response.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                if response.media.length > 0: VerticalLayout {
+                                    spacing: Family.gap-s;
+                                    for media[j] in response.media: VerticalLayout {
+                                        spacing: Family.gap-s;
+                                        HorizontalLayout {
+                                            spacing: Family.gap-m;
+                                            padding-left: 72px;
+                                            Text { text: media.media-type; font-family: CodeEditing.monospace-family; color: Family.muted; vertical-alignment: center; }
+                                            Rectangle { horizontal-stretch: 1; }
+                                            if media.schema.length > 0: VerticalLayout {
+                                                alignment: start;
+                                                GhostButton {
+                                                    text: root.operation-schema-response-expanded == i && root.operation-schema-media-expanded == j ? @tr("Hide schema") : @tr("Schema");
+                                                    clicked => {
+                                                        if root.operation-schema-response-expanded == i && root.operation-schema-media-expanded == j {
+                                                            root.operation-schema-response-expanded = -1;
+                                                            root.operation-schema-media-expanded = -1;
+                                                        } else {
+                                                            root.operation-schema-response-expanded = i;
+                                                            root.operation-schema-media-expanded = j;
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                        if media.reference != "": TextInput { text: @tr("Reference not loaded: {}", media.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                        if root.operation-schema-response-expanded == i && root.operation-schema-media-expanded == j: MarkdownContent { width: docs-scroll.visible-width - 16px; blocks: media.schema; font-family: CodeEditing.monospace-family; }
+                                    }
+                                }
+                                if root.operation-response-expanded == i: VerticalLayout {
+                                    for media in response.media: VerticalLayout {
+                                        spacing: Family.gap-s;
+                                        for example in media.examples: VerticalLayout {
+                                            spacing: Family.gap-s;
+                                            Text { text: example.name; color: Family.muted; }
+                                            if example.description.length > 0: MarkdownContent { width: docs-scroll.visible-width - 16px; blocks: example.description; font-family: CodeEditing.monospace-family; link-clicked(url) => { root.open-link(url); } }
+                                            if example.value.length > 0: MarkdownContent { width: docs-scroll.visible-width - 16px; blocks: example.value; font-family: CodeEditing.monospace-family; }
+                                            if example.external-url != "": TextInput { text: @tr("External example not loaded: {}", example.external-url); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                            if example.reference != "": TextInput { text: @tr("Reference not loaded: {}", example.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                        if root.operation-security-defined: VerticalLayout {
+                            spacing: Family.gap-s;
+                            Text { text: @tr("Security"); font-weight: Family.section-weight; font-size: Family.title; }
+                            if root.operation-security.length == 0: Text { text: @tr("No authentication required."); color: Family.muted; }
+                            for requirement[i] in root.operation-security: HorizontalLayout {
+                                spacing: Family.gap-m;
+                                if i > 0: Text { text: @tr("OR"); color: Family.muted; }
+                                if requirement.schemes.length == 0: Text { text: @tr("Anonymous access"); color: Family.muted; }
+                                for scheme[j] in requirement.schemes: HorizontalLayout {
+                                    spacing: Family.gap-s;
+                                    if j > 0: Text { text: @tr("AND"); color: Family.muted; }
+                                    Text { text: scheme.name; font-family: CodeEditing.monospace-family; }
+                                    if scheme.details != "": Text { text: scheme.details; color: Family.muted; }
+                                }
+                            }
+                        }
+                        if root.operation-servers.length > 0: VerticalLayout {
+                            spacing: Family.gap-s;
+                            Text { text: @tr("Servers"); font-weight: Family.section-weight; font-size: Family.title; }
+                            for server in root.operation-servers: VerticalLayout {
+                                spacing: Family.gap-s;
+                                TextInput { text: server.url; read-only: true; font-family: CodeEditing.monospace-family; color: Palette.foreground; selection-background-color: Palette.selection-background; selection-foreground-color: Palette.selection-foreground; }
+                                if server.description.length > 0: MarkdownContent { width: docs-scroll.visible-width - 8px; blocks: server.description; font-family: CodeEditing.monospace-family; link-clicked(url) => { root.open-link(url); } }
+                            }
+                        }
+                        if root.operation-references.length > 0: VerticalLayout {
+                            spacing: Family.gap-s;
+                            Text { text: @tr("External references (not loaded)"); font-weight: Family.section-weight; font-size: Family.title; }
+                            for reference in root.operation-references: TextInput { text: reference; read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; selection-background-color: Palette.selection-background; selection-foreground-color: Palette.selection-foreground; }
                         }
                     }
                 }

@@ -1468,6 +1468,86 @@ msgid "External references (not loaded)"
 msgstr "Referências externas (não carregadas)"
 
 msgctxt "Main"
+msgid "Parameters"
+msgstr "Parâmetros"
+
+msgctxt "Main"
+msgid "Required"
+msgstr "Obrigatório"
+
+msgctxt "Main"
+msgid "Deprecated"
+msgstr "Obsoleto"
+
+msgctxt "Main"
+msgid "Default"
+msgstr "Padrão"
+
+msgctxt "Main"
+msgid "Hide details"
+msgstr "Ocultar detalhes"
+
+msgctxt "Main"
+msgid "Examples"
+msgstr "Exemplos"
+
+msgctxt "Main"
+msgid "Hide examples"
+msgstr "Ocultar exemplos"
+
+msgctxt "Main"
+msgid "Hide schema"
+msgstr "Ocultar esquema"
+
+msgctxt "Main"
+msgid "No media types documented."
+msgstr "Nenhum tipo de mídia documentado."
+
+msgctxt "Main"
+msgid "Schema"
+msgstr "Esquema"
+
+msgctxt "Main"
+msgid "Path"
+msgstr "Caminho"
+
+msgctxt "Main"
+msgid "Query"
+msgstr "Consulta"
+
+msgctxt "Main"
+msgid "Header"
+msgstr "Cabeçalho"
+
+msgctxt "Main"
+msgid "Cookie"
+msgstr "Cookie"
+
+msgctxt "Main"
+msgid "No authentication required."
+msgstr "Não é necessária autenticação."
+
+msgctxt "Main"
+msgid "Anonymous access"
+msgstr "Acesso anônimo"
+
+msgctxt "Main"
+msgid "OR"
+msgstr "OU"
+
+msgctxt "Main"
+msgid "AND"
+msgstr "E"
+
+msgctxt "Main"
+msgid "Reference not loaded: {}"
+msgstr "Referência não carregada: {}"
+
+msgctxt "Main"
+msgid "External example not loaded: {}"
+msgstr "Exemplo externo não carregado: {}"
+
+msgctxt "Main"
 msgid "Could not open the documentation preview: {}"
 msgstr "Não foi possível abrir a prévia da documentação: {}"
 

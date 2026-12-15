@@ -302,6 +302,49 @@ pub fn workspace(mode: usize) -> Workspace {
             document["paths"]["/stores/{storeId}/inventory/items/{itemId}/availability"] = serde_json::json!({"delete": {"tags": ["Stores"]}, "post": {"tags": ["Stores"], "requestBody": {"content": {}}}, "parameters": [{"name": "storeId", "in": "path", "required": true, "schema": {"type": "string"}}, {"name": "itemId", "in": "path", "required": true, "schema": {"type": "string"}}]});
             document["paths"]["/health"] = serde_json::json!({"get": {}});
         }
+        if page == "openapi-docs" && mode != 0 {
+            document["components"] = serde_json::json!({
+                "securitySchemes": {"bearer": {"type": "http", "scheme": "bearer"}},
+                "schemas": {"Pet": {"type": "object", "properties": {
+                    "id": {"type": "integer"}, "name": {"type": "string"}
+                }}}
+            });
+            let get = &mut document["paths"]["/pets/{petId}"]["get"];
+            get["operationId"] = serde_json::json!("getPet");
+            get["parameters"].as_array_mut().unwrap().push(serde_json::json!({
+                "name": "include", "in": "query", "description": "Optional related data to include.",
+                "schema": {"type": "string", "default": "owner"},
+                "examples": {
+                    "owner": {"summary": "Include the owner", "value": "owner"},
+                    "none": {"summary": "No related data", "value": ""}
+                }
+            }));
+            get["security"] = serde_json::json!([{"bearer": []}]);
+            get["responses"] = serde_json::json!({
+                "200": {"description": "The pet record.",
+                    "content": {"application/json": {
+                        "schema": {"$ref": "#/components/schemas/Pet"},
+                        "example": {"id": 42, "name": "Milo"}
+                    }}},
+                "401": {"description": "The token is missing or invalid."},
+                "404": {"description": "No pet exists with this identifier."}
+            });
+            if mode == 2 {
+                get["responses"]["429"] = serde_json::json!({"description": "Too many requests. Try again later."});
+                get["responses"]["500"] = serde_json::json!({"description": "Unexpected server error."});
+                get["responses"]["200"]["content"]["application/json"]["examples"] = serde_json::json!({
+                    "compact": {"summary": "Compact record", "value": {"id": 42, "name": "Milo"}},
+                    "with-owner": {"summary": "With owner", "value": {"id": 42, "name": "Milo", "owner": {"id": 8}}}
+                });
+                get["requestBody"] = serde_json::json!({
+                    "description": "Optional filter settings.",
+                    "content": {"application/json": {
+                        "example": {"includeInactive": false},
+                        "schema": {"type": "object", "properties": {"includeInactive": {"type": "boolean"}}}
+                    }}
+                });
+            }
+        }
         project.openapi = Some(document.clone());
         project.openapi_source = serde_json::to_string_pretty(&document).unwrap();
         project.openapi_format = "json".into();

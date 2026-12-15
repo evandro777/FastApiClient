@@ -1,5 +1,6 @@
 //! Import local OpenAPI documents while retaining the complete generic document for future contract views.
 use serde_json::Value;
+use std::collections::HashSet;
 
 use crate::{
     exchange::ImportError,
@@ -7,6 +8,79 @@ use crate::{
 };
 
 pub(crate) const METHODS: [&str; 8] = ["get", "put", "post", "delete", "options", "head", "patch", "trace"];
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OperationDocs {
+    pub summary: String,
+    pub operation_id: String,
+    pub deprecated: bool,
+    pub description: String,
+    pub parameters: Vec<ParameterDoc>,
+    pub request_body: Option<RequestBodyDoc>,
+    pub responses: Vec<ResponseDoc>,
+    pub security: Option<Vec<Vec<SecuritySchemeDoc>>>,
+    pub servers: Vec<ServerDoc>,
+    pub references: Vec<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ParameterDoc {
+    pub name: String,
+    pub location: String,
+    pub required: bool,
+    pub deprecated: bool,
+    pub type_label: String,
+    pub description: String,
+    pub examples: Vec<ExampleDoc>,
+    pub default: Option<String>,
+    pub schema: Option<String>,
+    pub reference: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct RequestBodyDoc {
+    pub required: bool,
+    pub description: String,
+    pub media: Vec<MediaDoc>,
+    pub reference: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ResponseDoc {
+    pub status: String,
+    pub description: String,
+    pub media: Vec<MediaDoc>,
+    pub reference: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct MediaDoc {
+    pub media_type: String,
+    pub examples: Vec<ExampleDoc>,
+    pub schema: Option<String>,
+    pub reference: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ExampleDoc {
+    pub name: String,
+    pub description: String,
+    pub value: Option<String>,
+    pub external_url: Option<String>,
+    pub reference: Option<String>,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SecuritySchemeDoc {
+    pub name: String,
+    pub description: String,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ServerDoc {
+    pub url: String,
+    pub description: String,
+}
 
 fn parse(text: &str) -> Result<(Value, &'static str), ImportError> {
     match serde_json::from_str(text) {
@@ -429,6 +503,260 @@ pub fn docs(document: &Value, pointer: &str) -> Vec<(i32, String)> {
         out.push((6, references.join("\n")));
     }
     out
+}
+
+fn docs_local<'a>(document: &'a Value, original: &'a Value) -> Option<&'a Value> {
+    let mut value = original;
+    let mut seen = HashSet::new();
+    for _ in 0..32 {
+        let Some(reference) = value.get("$ref").and_then(Value::as_str) else {
+            return Some(value);
+        };
+        let pointer = reference.strip_prefix('#')?;
+        if !seen.insert(pointer) {
+            return None;
+        }
+        value = document.pointer(pointer)?;
+    }
+    None
+}
+
+fn json(value: &Value) -> String {
+    serde_json::to_string_pretty(value).unwrap_or_else(|_| value.to_string())
+}
+
+fn reference(value: &Value) -> Option<String> {
+    value.get("$ref").and_then(Value::as_str).map(str::to_owned)
+}
+
+fn docs_examples(document: &Value, owner: &Value, schema: Option<&Value>) -> Vec<ExampleDoc> {
+    if let Some(value) = owner.get("example") {
+        return vec![ExampleDoc {
+            name: "Example".into(),
+            description: String::new(),
+            value: Some(json(value)),
+            external_url: None,
+            reference: None,
+        }];
+    }
+    if let Some(examples) = owner.get("examples").and_then(Value::as_object) {
+        return examples
+            .iter()
+            .map(|(name, original)| {
+                let resolved = docs_local(document, original);
+                ExampleDoc {
+                    name: resolved
+                        .and_then(|example| example.get("summary"))
+                        .and_then(Value::as_str)
+                        .unwrap_or(name)
+                        .to_owned(),
+                    description: resolved
+                        .and_then(|example| example.get("description"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("")
+                        .to_owned(),
+                    value: resolved.and_then(|example| example.get("value")).map(json),
+                    external_url: resolved
+                        .and_then(|example| example.get("externalValue"))
+                        .and_then(Value::as_str)
+                        .map(str::to_owned),
+                    reference: reference(original).filter(|_| resolved.is_none()),
+                }
+            })
+            .collect();
+    }
+    let Some(schema) = schema else { return vec![] };
+    if let Some(value) = schema.get("example") {
+        return vec![ExampleDoc {
+            name: "Schema example".into(),
+            description: String::new(),
+            value: Some(json(value)),
+            external_url: None,
+            reference: None,
+        }];
+    }
+    schema
+        .get("examples")
+        .and_then(Value::as_array)
+        .into_iter()
+        .flatten()
+        .enumerate()
+        .map(|(index, value)| ExampleDoc {
+            name: format!("Schema example {}", index + 1),
+            description: String::new(),
+            value: Some(json(value)),
+            external_url: None,
+            reference: None,
+        })
+        .collect()
+}
+
+fn media_docs(document: &Value, content: Option<&Value>) -> Vec<MediaDoc> {
+    content
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|content| content.iter())
+        .map(|(media_type, original)| {
+            let spec = docs_local(document, original).unwrap_or(original);
+            let original_schema = spec.get("schema");
+            let schema = original_schema.and_then(|value| docs_local(document, value));
+            MediaDoc {
+                media_type: media_type.clone(),
+                examples: docs_examples(document, spec, schema),
+                schema: original_schema.map(|value| json(schema.unwrap_or(value))),
+                reference: reference(original)
+                    .filter(|_| docs_local(document, original).is_none())
+                    .or_else(|| {
+                        original_schema
+                            .filter(|schema| docs_local(document, schema).is_none())
+                            .and_then(reference)
+                    }),
+            }
+        })
+        .collect()
+}
+
+/// Structured, read-only documentation for an operation. References are followed only when they resolve locally;
+/// remote references are never fetched, and cycles or missing targets remain visible to the caller.
+pub fn operation_docs(document: &Value, pointer: &str) -> Option<OperationDocs> {
+    let operation = operations(document).into_iter().find(|o| o.pointer == pointer)?;
+    let value = operation.value;
+    let path_item = operation.path_item;
+    let parameters = path_parameters(document, path_item, value)
+        .into_iter()
+        .map(|original| {
+            let parameter = docs_local(document, &original).unwrap_or(&original);
+            let original_schema = parameter.get("schema");
+            let schema = original_schema.and_then(|schema| docs_local(document, schema));
+            let type_label = schema.map_or_else(String::new, |schema| {
+                let kind = string(schema.get("type"));
+                let format = string(schema.get("format"));
+                match (kind.is_empty(), format.is_empty()) {
+                    (true, true) => String::new(),
+                    (false, true) => kind.to_owned(),
+                    (true, false) => format.to_owned(),
+                    (false, false) => format!("{kind} ({format})"),
+                }
+            });
+            ParameterDoc {
+                name: string(parameter.get("name")).to_owned(),
+                location: string(parameter.get("in")).to_owned(),
+                required: parameter.get("required").and_then(Value::as_bool) == Some(true),
+                deprecated: parameter.get("deprecated").and_then(Value::as_bool) == Some(true),
+                type_label,
+                description: string(parameter.get("description")).to_owned(),
+                examples: docs_examples(document, parameter, schema),
+                default: schema.and_then(|schema| schema.get("default")).map(json),
+                schema: original_schema.map(|original| json(schema.unwrap_or(original))),
+                reference: reference(&original)
+                    .filter(|_| docs_local(document, &original).is_none())
+                    .or_else(|| {
+                        original_schema
+                            .filter(|schema| docs_local(document, schema).is_none())
+                            .and_then(reference)
+                    }),
+            }
+        })
+        .collect();
+    let request_body = value.get("requestBody").map(|original| {
+        let body = docs_local(document, original).unwrap_or(original);
+        RequestBodyDoc {
+            required: body.get("required").and_then(Value::as_bool) == Some(true),
+            description: string(body.get("description")).to_owned(),
+            media: media_docs(document, body.get("content")),
+            reference: reference(original).filter(|_| docs_local(document, original).is_none()),
+        }
+    });
+    let responses = value
+        .get("responses")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flat_map(|responses| responses.iter())
+        .map(|(status, original)| {
+            let response = docs_local(document, original).unwrap_or(original);
+            ResponseDoc {
+                status: status.clone(),
+                description: string(response.get("description")).to_owned(),
+                media: media_docs(document, response.get("content")),
+                reference: reference(original).filter(|_| docs_local(document, original).is_none()),
+            }
+        })
+        .collect();
+    let security = value
+        .get("security")
+        .or_else(|| document.get("security"))
+        .and_then(Value::as_array)
+        .map(|requirements| {
+            requirements
+                .iter()
+                .map(|requirement| {
+                    requirement
+                        .as_object()
+                        .into_iter()
+                        .flat_map(|schemes| schemes.keys())
+                        .map(|name| {
+                            let original = document
+                                .pointer("/components/securitySchemes")
+                                .and_then(|schemes| schemes.get(name));
+                            let scheme = original.and_then(|value| docs_local(document, value));
+                            let kind = string(scheme.and_then(|scheme| scheme.get("type")));
+                            let detail = match kind {
+                                "apiKey" => format!(
+                                    "{} in {}",
+                                    string(scheme.and_then(|s| s.get("name"))),
+                                    string(scheme.and_then(|s| s.get("in")))
+                                ),
+                                "http" => string(scheme.and_then(|s| s.get("scheme"))).to_owned(),
+                                "oauth2" => "OAuth 2.0".into(),
+                                "openIdConnect" => "OpenID Connect".into(),
+                                "mutualTLS" => "Mutual TLS".into(),
+                                _ => kind.to_owned(),
+                            };
+                            SecuritySchemeDoc {
+                                name: name.clone(),
+                                description: if detail.is_empty() {
+                                    kind.to_owned()
+                                } else {
+                                    format!("{kind}: {detail}")
+                                },
+                            }
+                        })
+                        .collect()
+                })
+                .collect()
+        });
+    let servers = [Some(value), Some(path_item), Some(document)]
+        .into_iter()
+        .flatten()
+        .find_map(|node| {
+            node.get("servers")
+                .and_then(Value::as_array)
+                .filter(|servers| !servers.is_empty())
+        })
+        .into_iter()
+        .flatten()
+        .map(|server| ServerDoc {
+            url: string(server.get("url")).to_owned(),
+            description: string(server.get("description")).to_owned(),
+        })
+        .collect();
+    let mut references = vec![];
+    crate::openapi_html::refs(value, &mut references);
+    references.retain(|reference| !reference.starts_with("#/"));
+    references.sort();
+    references.dedup();
+    Some(OperationDocs {
+        summary: string(value.get("summary")).to_owned(),
+        operation_id: string(value.get("operationId")).to_owned(),
+        deprecated: value.get("deprecated").and_then(Value::as_bool) == Some(true),
+        description: string(value.get("description")).to_owned(),
+        parameters,
+        request_body,
+        responses,
+        security,
+        servers,
+        references,
+    })
 }
 
 /// Parses one OpenAPI 3.0.x or 3.1.x document. Unknown fields and schemas remain in `Project::openapi`.
@@ -1002,6 +1330,100 @@ mod tests {
         assert_eq!(
             serde_yaml_ng::from_str::<Value>(&yaml).unwrap(),
             project.openapi.unwrap()
+        );
+    }
+
+    #[test]
+    fn operation_docs_structure_inheritance_examples_references_and_security() {
+        let document = serde_json::json!({
+            "openapi": "3.1.0",
+            "security": [{"rootBearer": []}],
+            "servers": [{"url": "https://root.example.test"}],
+            "components": {
+                "securitySchemes": {"rootBearer": {"type": "http", "scheme": "bearer"}},
+                "responses": {
+                    "Ok": {"description": "Loaded response", "content": {
+                        "application/json": {
+                            "examples": {"zero": {"summary": "Zero", "value": 0}},
+                            "schema": {"$ref": "#/components/schemas/Item"}
+                        },
+                        "text/plain": {"example": "ready"}
+                    }},
+                    "CycleA": {"$ref": "#/components/responses/CycleB"},
+                    "CycleB": {"$ref": "#/components/responses/CycleA"}
+                },
+                "schemas": {"Item": {"type": "object", "properties": {"id": {"type": "integer"}}}}
+            },
+            "paths": {
+                "/items/{id}": {
+                    "parameters": [{"name": "id", "in": "path", "required": true, "schema": {"type": "integer"}}],
+                    "get": {
+                        "summary": "Read item",
+                        "operationId": "readItem",
+                        "parameters": [
+                            {"name": "id", "in": "path", "required": false, "description": "Override"},
+                            {"name": "tag", "in": "query", "examples": {
+                                "empty": {"summary": "Zero value", "value": 0}
+                            }, "schema": {"type": "string", "default": "all"}}
+                        ],
+                        "responses": {
+                            "200": {"$ref": "#/components/responses/Ok"},
+                            "401": {"$ref": "https://schemas.example.test/unauthorized.json"},
+                            "500": {"$ref": "#/components/responses/CycleA"}
+                        },
+                        "security": [{"rootBearer": []}, {}],
+                        "servers": [{"url": "https://operation.example.test", "description": "Primary"}]
+                    }
+                }
+            }
+        });
+        let docs = operation_docs(&document, "/paths/~1items~1{id}/get").unwrap();
+        assert_eq!(docs.summary, "Read item");
+        assert_eq!(docs.operation_id, "readItem");
+        assert_eq!(
+            docs.parameters.len(),
+            2,
+            "the operation replaces the inherited path parameter"
+        );
+        assert_eq!(docs.parameters[0].name, "id");
+        assert!(!docs.parameters[0].required);
+        assert_eq!(docs.parameters[0].description, "Override");
+        assert_eq!(docs.parameters[1].examples[0].value.as_deref(), Some("0"));
+        assert_eq!(docs.parameters[1].default.as_deref(), Some("\"all\""));
+        assert_eq!(docs.responses[0].status, "200");
+        assert_eq!(docs.responses[0].description, "Loaded response");
+        assert_eq!(docs.responses[0].media.len(), 2);
+        assert_eq!(docs.responses[0].media[0].examples[0].value.as_deref(), Some("0"));
+        assert!(
+            docs.responses[0].media[0]
+                .schema
+                .as_deref()
+                .unwrap()
+                .contains("properties")
+        );
+        assert_eq!(
+            docs.responses[1].reference.as_deref(),
+            Some("https://schemas.example.test/unauthorized.json")
+        );
+        assert_eq!(
+            docs.responses[2].reference.as_deref(),
+            Some("#/components/responses/CycleA")
+        );
+        assert_eq!(docs.security.as_ref().unwrap().len(), 2);
+        assert_eq!(
+            docs.security.as_ref().unwrap()[1].len(),
+            0,
+            "empty alternatives mean anonymous access"
+        );
+        assert_eq!(docs.servers[0].url, "https://operation.example.test");
+
+        let document = serde_json::json!({
+            "security": [{"rootBearer": []}],
+            "paths": {"/public": {"get": {"security": []}}}
+        });
+        assert_eq!(
+            operation_docs(&document, "/paths/~1public/get").unwrap().security,
+            Some(vec![])
         );
     }
 
