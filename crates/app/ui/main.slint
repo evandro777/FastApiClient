@@ -1,6 +1,6 @@
 import { Button, CheckBox, ComboBox, LineEdit, Palette, ScrollView, VerticalBox } from "std-widgets.slint";
 import { MarkdownContent, ViewBlock } from "@fast-markdown/mdview.slint";
-import { AlertIcon, CloseButton, FilterBar, GhostButton, LabeledIconButton, SearchBox,StepButton, TabBar, TabItem } from "controls.slint";
+import { AlertIcon, CloseButton, DangerButton, FilterBar, GhostButton, IconButton, LabeledIconButton, NeutralBadge, SearchBox,StepButton, TabBar, TabItem } from "controls.slint";
 import { CodeEdit, CodeEditing } from "code-edit.slint";
 import { EnvEditor } from "env-editor.slint";
 import { ContractState, ContractView, Diagnostic, DiagnosticGroup, EndpointLink, FieldRow } from "contract.slint";
@@ -37,7 +37,8 @@ export struct DocParameter {
 export struct DocResponse { status: string, description: [ViewBlock], media: [DocMedia], has-examples: bool, reference: string }
 export struct DocSecurity { name: string, details: string }
 export struct DocRequirement { schemes: [DocSecurity] }
-export struct DocServer { url: string, description: [ViewBlock] }
+// `usable`: the URL can be picked as the remote (no template variables, an http(s) URL).
+export struct DocServer { url: string, usable: bool, description: [ViewBlock] }
 
 // Strings built in Rust go through this global (never `format!` user-visible text in Rust).
 export global Tr {
@@ -226,6 +227,7 @@ component Reasons inherits HorizontalLayout {
         GhostButton {
             visible: all.preferred-height > root.limit;
             enabled: self.visible;
+            framed: true;
             text: @tr("Show all");
             clicked => { popup.show(); }
         }
@@ -283,6 +285,168 @@ component ErrorBanner inherits HorizontalLayout {
     }
 }
 
+// A short tinted label: a response status or an HTTP method. `slot` keeps a column of them the same width.
+component TonePill inherits Rectangle {
+    in property <string> text;
+    in property <color> tone;
+    in property <length> slot: 0px;
+    width: max(root.slot, measure.preferred-width + 16px);
+    height: 22px;
+    border-radius: Family.control-radius;
+    background: root.tone.with-alpha(0.15);
+    measure := Text { text: root.text; font-family: CodeEditing.monospace-family; font-weight: Family.section-weight; visible: false; }
+    TextInput {
+        width: parent.width;
+        height: parent.height;
+        text: root.text;
+        read-only: true;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+        font-family: CodeEditing.monospace-family;
+        font-weight: Family.section-weight;
+        color: root.tone;
+        selection-background-color: Palette.selection-background;
+        selection-foreground-color: Palette.selection-foreground;
+    }
+}
+
+// "Required" on a parameter or body: tinted like the other state labels, and spelled out so color is not the only sign.
+component RequiredChip inherits Rectangle {
+    in property <string> text;
+    height: 18px;
+    width: label.preferred-width + 12px;
+    border-radius: 9px;
+    background: Family.danger.with-alpha(0.15);
+    label := Text { text: root.text; color: Family.danger; font-size: Family.caption; horizontal-alignment: center; vertical-alignment: center; }
+}
+
+// A small chevron: right when closed, down when open.
+component Chevron inherits Path {
+    in property <bool> open;
+    width: 10px;
+    height: 10px;
+    viewbox-width: 10;
+    viewbox-height: 10;
+    commands: root.open ? "M 1.5 3 L 5 7 L 8.5 3" : "M 3 1.5 L 7 5 L 3 8.5";
+    stroke: Palette.foreground.with-alpha(0.7);
+    stroke-width: 1.6px;
+    stroke-line-cap: round;
+    stroke-line-join: round;
+    fill: transparent;
+}
+
+// Opens or closes a block under it ("Examples", "Schema"). The label never changes: the chevron says which state it is in.
+component Disclosure inherits Rectangle {
+    in property <string> text;
+    in property <bool> expanded;
+    callback clicked();
+    height: 28px;
+    border-radius: Family.control-radius;
+    // A faint tint at rest: the chevron alone does not say it is clickable.
+    background: touch.pressed ? Palette.foreground.with-alpha(0.16) : touch.has-hover ? Palette.foreground.with-alpha(0.1) : Palette.foreground.with-alpha(0.05);
+    preferred-width: row.preferred-width;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-expanded: root.expanded;
+    accessible-action-default => { root.clicked(); }
+    if fs.has-focus: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-width: 2px;
+        border-color: Palette.accent-background;
+        border-radius: Family.control-radius;
+    }
+    fs := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.clicked();
+                return accept;
+            }
+            return reject;
+        }
+        touch := TouchArea { mouse-cursor: pointer; clicked => { fs.focus(); root.clicked(); } }
+    }
+    row := HorizontalLayout {
+        padding-left: 8px;
+        padding-right: 10px;
+        spacing: 6px;
+        alignment: center;
+        VerticalLayout { alignment: center; Chevron { open: root.expanded; } }
+        Text { text: root.text; color: Palette.foreground.with-alpha(0.9); vertical-alignment: center; }
+    }
+}
+
+// The title of a docs section: click to fold it. `count` is how many entries it holds (-1 for none); what is placed
+// inside follows the title (a required chip, a note, an action).
+component SectionHeader inherits Rectangle {
+    in property <string> title;
+    in property <int> count: -1;
+    in property <bool> folded;
+    callback toggled();
+    height: 30px;
+    accessible-role: button;
+    accessible-label: root.title;
+    accessible-expanded: !root.folded;
+    accessible-action-default => { root.toggled(); }
+    if fs.has-focus: Rectangle {
+        width: parent.width;
+        height: parent.height;
+        border-width: 2px;
+        border-color: Palette.accent-background;
+        border-radius: Family.control-radius;
+    }
+    fs := FocusScope {
+        key-pressed(event) => {
+            if event.text == Key.Return || event.text == " " {
+                root.toggled();
+                return accept;
+            }
+            return reject;
+        }
+        TouchArea { mouse-cursor: pointer; clicked => { fs.focus(); root.toggled(); } }
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: Family.gap-m;
+        VerticalLayout { alignment: center; Chevron { open: !root.folded; } }
+        Text { text: root.title; font-weight: Family.section-weight; font-size: Family.title; vertical-alignment: center; }
+        if root.count >= 0: Text { text: "\{root.count}"; color: Family.muted; vertical-alignment: center; }
+        @children
+    }
+}
+
+// Copies `value` to the clipboard. A hidden read-only TextInput does it (select all, copy): the Slint API has no clipboard.
+component CopyButton inherits IconButton {
+    in property <string> value;
+    property <bool> copied;
+    glyph: root.copied ? @image-url("icons/circle-check.svg") : @image-url("icons/copy.svg");
+    label: root.copied ? @tr("Copied") : @tr("Copy");
+    clicked => {
+        copier.text = root.value;
+        copier.select-all();
+        copier.copy();
+        root.copied = true;
+    }
+    Timer { running: root.copied; interval: 1500ms; triggered => { root.copied = false; } }
+    Rectangle { width: 0px; height: 0px; copier := TextInput { visible: false; width: 10px; height: 10px; read-only: true; } }
+}
+
+// Markdown from the contract, at the page's text size and with no frame of its own. Its code blocks copy through the same trick.
+component DocMd inherits MarkdownContent {
+    font-size: Family.body;
+    font-family: CodeEditing.monospace-family;
+    padding-left: 0px;
+    padding-right: 0px;
+    padding-top: 0px;
+    padding-bottom: 0px;
+    copy-code(code) => {
+        copier.text = code;
+        copier.select-all();
+        copier.copy();
+    }
+    Rectangle { width: 0px; height: 0px; copier := TextInput { visible: false; width: 10px; height: 10px; read-only: true; } }
+}
+
 // The three modes of a contract project. Segmented, so they do not look like the page tabs below them.
 component ContractModes inherits HorizontalLayout {
     in property <int> selected-kind;
@@ -296,10 +460,12 @@ component ContractModes inherits HorizontalLayout {
                 : root.selected-kind == 0 ? @tr("Main" => "Overview") : @tr("Main" => "Settings"),
             @tr("Main" => "Design"),
             ContractState.draft ? @tr("Main" => "Source (draft)") : @tr("Main" => "Source"),
-            ContractState.status != 3 && ContractState.errors + ContractState.warnings + ContractState.infos > 0
-                ? @tr("Main" => "Problems ({})", ContractState.errors + ContractState.warnings + ContractState.infos)
-                : @tr("Main" => "Problems"),
+            @tr("Main" => "Problems"),
         ];
+        // The count is a chip, red while there are errors, amber for warnings only, blue for notes.
+        counts: [0, 0, 0, ContractState.status != 3 ? ContractState.errors + ContractState.warnings + ContractState.infos : 0];
+        count-tones: [Family.muted, Family.muted, Family.muted,
+            ContractState.errors > 0 ? Family.danger : ContractState.warnings > 0 ? Family.warning : Family.info];
         selected: ContractState.view;
         picked => { ContractState.open(self.selected); }
     }
@@ -540,6 +706,19 @@ export component Main inherits Window {
     in-out property <int> operation-response-expanded: -1;
     in-out property <int> operation-schema-response-expanded: -1;
     in-out property <int> operation-schema-media-expanded: -1;
+    // The media type every response shares ("" when they differ): named once under Responses, not on each row.
+    in property <string> operation-media-shared;
+    // Folded docs sections; they open again when another operation is shown.
+    in-out property <bool> fold-parameters;
+    in-out property <bool> fold-body;
+    in-out property <bool> fold-responses;
+    in-out property <bool> fold-security;
+    in-out property <bool> fold-servers;
+    function open-authorize() {
+        root.authorize-input = "";
+        root.authorize-error = false;
+        root.authorize-prompt = true;
+    }
     in property <string> operation-id;
     in property <bool> operation-deprecated;
     in-out property <string> docs-error;
@@ -771,11 +950,7 @@ export component Main inherits Window {
             authorized: root.authorized;
             can-authorize: root.remote-value != "";
             remote-picked(i) => { root.remote-error = false; root.remote-picked(i); }
-            authorize => {
-                root.authorize-input = "";
-                root.authorize-error = false;
-                root.authorize-prompt = true;
-            }
+            authorize => { root.open-authorize(); }
             env-active-index <=> root.env-active-index;
             env-activated(i) => { root.env-activated(i); }
             manage-envs => { root.manage-envs(); root.envs-open = true; }
@@ -889,12 +1064,7 @@ export component Main inherits Window {
             }
             if root.testing-draft || (ContractState.view == 2 && root.operation-method != ""): HorizontalLayout {
                 spacing: 8px;
-                Text {
-                    text: root.operation-method;
-                    color: Family.method-color(self.text);
-                    font-weight: Family.section-weight;
-                    vertical-alignment: center;
-                }
+                VerticalLayout { alignment: center; TonePill { text: root.operation-method; tone: Family.method-color(root.operation-method); } }
                 Text {
                     text: root.operation-path;
                     font-family: CodeEditing.monospace-family;
@@ -919,26 +1089,34 @@ export component Main inherits Window {
                     color: Family.warning;
                     wrap: word-wrap;
                 }
+                // One bar for the endpoint: method, route and a copy button; the actions sit beside it.
                 HorizontalLayout {
                     spacing: 8px;
-                    Text {
-                        text: root.operation-method;
-                        color: Family.method-color(root.operation-method);
-                        font-weight: Family.section-weight;
-                        vertical-alignment: center;
-                    }
-                    TextInput {
-                        text: root.operation-path;
-                        read-only: true;
-                        font-family: CodeEditing.monospace-family;
-                        color: Palette.foreground;
-                        selection-background-color: Palette.selection-background;
-                        selection-foreground-color: Palette.selection-foreground;
+                    Rectangle {
                         horizontal-stretch: 1;
                         min-width: 0px;
-                        vertical-alignment: center;
+                        height: Family.control-height;
+                        border-radius: Family.control-radius;
+                        background: Palette.alternate-background;
+                        HorizontalLayout {
+                            padding-left: 5px;
+                            padding-right: 2px;
+                            spacing: 8px;
+                            VerticalLayout { alignment: center; TonePill { text: root.operation-method; tone: Family.method-color(root.operation-method); } }
+                            TextInput {
+                                text: root.operation-path;
+                                read-only: true;
+                                font-family: CodeEditing.monospace-family;
+                                color: Palette.foreground;
+                                selection-background-color: Palette.selection-background;
+                                selection-foreground-color: Palette.selection-foreground;
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                vertical-alignment: center;
+                            }
+                            CopyButton { value: root.operation-path; }
+                        }
                     }
-                    Button { text: @tr("Delete operation…"); clicked => { StepState.open(3); } }
                     Button { text: @tr("New case"); primary: !root.operation-has-case; clicked => { root.new-case(); } }
                     if root.operation-has-case: Button { text: @tr("Try"); primary: true; clicked => { root.try-endpoint(); } }
                 }
@@ -979,227 +1157,235 @@ export component Main inherits Window {
                             }
                             if root.operation-deprecated: Text { text: @tr("Deprecated"); color: Family.warning; font-size: Family.caption; }
                         }
-                        if root.has-operation-description: MarkdownContent {
+                        if root.has-operation-description: DocMd {
                             width: docs-scroll.visible-width - 8px;
                             blocks: root.operation-description;
-                            font-family: CodeEditing.monospace-family;
                             link-clicked(url) => { root.open-link(url); }
                         }
                         if root.operation-parameters.length > 0: VerticalLayout {
+                            padding-top: Family.gap-l;
                             spacing: Family.gap-s;
-                            Text { text: @tr("Parameters"); font-weight: Family.section-weight; font-size: Family.title; }
-                            for parameter[i] in root.operation-parameters: VerticalLayout {
+                            SectionHeader {
+                                title: @tr("Parameters");
+                                count: root.operation-parameters.length;
+                                folded: root.fold-parameters;
+                                toggled => { root.fold-parameters = !root.fold-parameters; }
+                            }
+                            if !root.fold-parameters: VerticalLayout {
                                 spacing: Family.gap-s;
-                                Rectangle { height: 1px; background: Family.hairline; }
-                                HorizontalLayout {
-                                    spacing: Family.gap-m;
-                                    TextInput { text: parameter.name; read-only: true; horizontal-stretch: 0; font-family: CodeEditing.monospace-family; font-weight: Family.section-weight; color: Palette.foreground; selection-background-color: Palette.selection-background; selection-foreground-color: Palette.selection-foreground; }
-                                    Text { text: Tr.doc-location(parameter.location); horizontal-stretch: 0; color: Family.muted; }
-                                    if parameter.type-label != "": Text { text: parameter.type-label; horizontal-stretch: 0; color: Family.muted; }
-                                    if parameter.required: Text { text: @tr("Required"); horizontal-stretch: 0; color: Family.warning; font-size: Family.caption; }
-                                    if parameter.deprecated: Text { text: @tr("Deprecated"); horizontal-stretch: 0; color: Family.warning; font-size: Family.caption; }
-                                    if parameter.schema.length > 0: Rectangle { horizontal-stretch: 1; min-width: 0px; }
-                                    if parameter.schema.length > 0: GhostButton {
-                                        text: root.operation-parameter-expanded == i ? @tr("Hide details") : @tr("Schema");
-                                        clicked => { root.operation-parameter-expanded = root.operation-parameter-expanded == i ? -1 : i; }
-                                    }
-                                }
-                                if parameter.reference != "": TextInput { text: @tr("Reference not loaded: {}", parameter.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
-                                if parameter.description.length > 0: MarkdownContent {
-                                    width: docs-scroll.visible-width - 16px;
-                                    padding-left: 0px;
-                                    padding-right: 0px;
-                                    padding-top: 0px;
-                                    padding-bottom: 0px;
-                                    blocks: parameter.description;
-                                    font-family: CodeEditing.monospace-family;
-                                    link-clicked(url) => { root.open-link(url); }
-                                }
-                                if parameter.default-value.length > 0: HorizontalLayout {
-                                    spacing: Family.gap-m;
-                                    alignment: start;
-                                    Text { text: @tr("Default"); horizontal-stretch: 0; color: Family.muted; }
-                                    if parameter.default-value-inline: TextInput {
-                                        text: parameter.default-value-text;
-                                        read-only: true;
-                                        single-line: true;
-                                        width: min(docs-scroll.visible-width - 120px, max(24px, (parameter.default-value-width - 56) * 1px));
-                                        horizontal-stretch: 0;
-                                        font-family: CodeEditing.monospace-family;
-                                        color: Family.info;
-                                        selection-background-color: Palette.selection-background;
-                                        selection-foreground-color: Palette.selection-foreground;
-                                    }
-                                    if !parameter.default-value-inline: MarkdownContent {
-                                        width: min(docs-scroll.visible-width - 32px, parameter.default-value-width * 1px);
-                                        horizontal-stretch: 0;
-                                        padding-left: 0px;
-                                        padding-right: 0px;
-                                        padding-top: 0px;
-                                        padding-bottom: 0px;
-                                        blocks: parameter.default-value;
-                                        font-family: CodeEditing.monospace-family;
-                                    }
-                                }
-                                for example in parameter.examples: VerticalLayout {
+                                for parameter[i] in root.operation-parameters: VerticalLayout {
                                     spacing: Family.gap-s;
-                                    alignment: start;
-                                    if example.value.length > 0 && example.value-inline: HorizontalLayout {
-                                        alignment: start;
+                                    Rectangle { height: 1px; background: Family.hairline; }
+                                    // Fixed slots, so the location, type and state line up from one parameter to the next.
+                                    HorizontalLayout {
                                         spacing: Family.gap-m;
-                                        Text { text: example.name; color: Family.muted; }
-                                        TextInput {
-                                            text: example.value-text;
-                                            read-only: true;
-                                            single-line: true;
-                                            width: min(docs-scroll.visible-width - 120px, max(24px, (example.value-width - 56) * 1px));
-                                            horizontal-stretch: 0;
-                                            font-family: CodeEditing.monospace-family;
-                                            color: Family.info;
-                                            selection-background-color: Palette.selection-background;
-                                            selection-foreground-color: Palette.selection-foreground;
+                                        Rectangle {
+                                            width: 64px;
+                                            HorizontalLayout { alignment: start; VerticalLayout { alignment: center; NeutralBadge { text: Tr.doc-location(parameter.location); } } }
+                                        }
+                                        // What describes the name sits right after it; only the row's own action (Schema) is at the edge.
+                                        TextInput { vertical-alignment: center; text: parameter.name; read-only: true; horizontal-stretch: 0; font-family: CodeEditing.monospace-family; font-weight: Family.section-weight; color: Palette.foreground; selection-background-color: Palette.selection-background; selection-foreground-color: Palette.selection-foreground; }
+                                        Text { text: parameter.type-label; color: Family.muted; vertical-alignment: center; }
+                                        if parameter.required: VerticalLayout { alignment: center; RequiredChip { text: @tr("Required"); } }
+                                        if parameter.deprecated: Text { vertical-alignment: center; text: @tr("Deprecated"); color: Family.warning; font-size: Family.caption; }
+                                        Rectangle { horizontal-stretch: 1; }
+                                        Rectangle {
+                                            width: 96px;
+                                            HorizontalLayout {
+                                                alignment: start;
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    if parameter.schema.length > 0: Disclosure {
+                                                        text: @tr("Schema");
+                                                        expanded: root.operation-parameter-expanded == i;
+                                                        clicked => { root.operation-parameter-expanded = root.operation-parameter-expanded == i ? -1 : i; }
+                                                    }
+                                                }
+                                            }
                                         }
                                     }
-                                    if example.value.length == 0 || !example.value-inline: Text { text: example.name; color: Family.muted; }
-                                    if example.description.length > 0: MarkdownContent {
-                                        width: docs-scroll.visible-width - 16px;
-                                        padding-left: 0px;
-                                        padding-right: 0px;
-                                        padding-top: 0px;
-                                        padding-bottom: 0px;
-                                        blocks: example.description;
-                                        font-family: CodeEditing.monospace-family;
-                                        link-clicked(url) => { root.open-link(url); }
+                                    // Under the name, not under the location badge.
+                                    VerticalLayout {
+                                        padding-left: 72px;
+                                        spacing: Family.gap-s;
+                                        if parameter.reference != "": TextInput { text: @tr("Reference not loaded: {}", parameter.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                        if parameter.description.length > 0: DocMd {
+                                            width: docs-scroll.visible-width - 88px;
+                                            blocks: parameter.description;
+                                            link-clicked(url) => { root.open-link(url); }
+                                        }
+                                        if parameter.default-value.length > 0: HorizontalLayout {
+                                            spacing: Family.gap-m;
+                                            alignment: start;
+                                            Text { text: @tr("Default"); horizontal-stretch: 0; color: Family.muted; }
+                                            if parameter.default-value-inline: TextInput {
+                                                text: parameter.default-value-text;
+                                                read-only: true;
+                                                single-line: true;
+                                                width: min(docs-scroll.visible-width - 192px, max(24px, (parameter.default-value-width - 56) * 1px));
+                                                horizontal-stretch: 0;
+                                                font-family: CodeEditing.monospace-family;
+                                                color: Family.info;
+                                                selection-background-color: Palette.selection-background;
+                                                selection-foreground-color: Palette.selection-foreground;
+                                            }
+                                            if !parameter.default-value-inline: DocMd {
+                                                width: min(docs-scroll.visible-width - 104px, parameter.default-value-width * 1px);
+                                                horizontal-stretch: 0;
+                                                blocks: parameter.default-value;
+                                            }
+                                        }
+                                        for example in parameter.examples: VerticalLayout {
+                                            spacing: Family.gap-s;
+                                            alignment: start;
+                                            if example.value.length > 0 && example.value-inline: HorizontalLayout {
+                                                alignment: start;
+                                                spacing: Family.gap-m;
+                                                Text { text: example.name; color: Family.muted; }
+                                                TextInput {
+                                                    text: example.value-text;
+                                                    read-only: true;
+                                                    single-line: true;
+                                                    width: min(docs-scroll.visible-width - 192px, max(24px, (example.value-width - 56) * 1px));
+                                                    horizontal-stretch: 0;
+                                                    font-family: CodeEditing.monospace-family;
+                                                    color: Family.info;
+                                                    selection-background-color: Palette.selection-background;
+                                                    selection-foreground-color: Palette.selection-foreground;
+                                                }
+                                            }
+                                            if example.value.length == 0 || !example.value-inline: Text { text: example.name; color: Family.muted; }
+                                            if example.description.length > 0: DocMd {
+                                                width: docs-scroll.visible-width - 88px;
+                                                blocks: example.description;
+                                                link-clicked(url) => { root.open-link(url); }
+                                            }
+                                            if example.value.length > 0 && !example.value-inline: DocMd {
+                                                width: min(docs-scroll.visible-width - 88px, example.value-width * 1px);
+                                                horizontal-stretch: 0;
+                                                blocks: example.value;
+                                            }
+                                            if example.external-url != "": TextInput { text: @tr("External example not loaded: {}", example.external-url); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                            if example.reference != "": TextInput { text: @tr("Reference not loaded: {}", example.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                        }
+                                        if parameter.schema.length > 0 && root.operation-parameter-expanded == i: DocMd {
+                                            width: docs-scroll.visible-width - 88px;
+                                            blocks: parameter.schema;
+                                        }
                                     }
-                                    if example.value.length > 0 && !example.value-inline: MarkdownContent {
-                                        width: min(docs-scroll.visible-width - 16px, example.value-width * 1px);
-                                        horizontal-stretch: 0;
-                                        padding-left: 0px;
-                                        padding-right: 0px;
-                                        padding-top: 0px;
-                                        padding-bottom: 0px;
-                                        blocks: example.value;
-                                        font-family: CodeEditing.monospace-family;
-                                    }
-                                    if example.external-url != "": TextInput { text: @tr("External example not loaded: {}", example.external-url); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
-                                    if example.reference != "": TextInput { text: @tr("Reference not loaded: {}", example.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
-                                }
-                                if parameter.schema.length > 0 && root.operation-parameter-expanded == i: MarkdownContent {
-                                    width: docs-scroll.visible-width - 16px;
-                                    blocks: parameter.schema;
-                                    font-family: CodeEditing.monospace-family;
                                 }
                             }
                         }
                         if root.operation-has-body: VerticalLayout {
+                            padding-top: Family.gap-l;
                             spacing: Family.gap-s;
-                            HorizontalLayout {
-                                spacing: Family.gap-m;
-                                Text { text: @tr("Request body"); font-weight: Family.section-weight; font-size: Family.title; }
-                                if root.operation-body-required: Text { text: @tr("Required"); color: Family.warning; font-size: Family.caption; }
-                                if root.operation-body-has-examples: GhostButton {
-                                    text: root.operation-body-expanded ? @tr("Hide examples") : @tr("Examples");
+                            SectionHeader {
+                                title: @tr("Request body");
+                                folded: root.fold-body;
+                                toggled => { root.fold-body = !root.fold-body; }
+                                if root.operation-body-required: VerticalLayout { alignment: center; RequiredChip { text: @tr("Required"); } }
+                                if root.operation-body-has-examples: Disclosure {
+                                    text: @tr("Examples");
+                                    expanded: root.operation-body-expanded;
                                     clicked => { root.operation-body-expanded = !root.operation-body-expanded; }
                                 }
                             }
-                            if root.operation-body-description.length > 0: MarkdownContent { width: docs-scroll.visible-width - 8px; blocks: root.operation-body-description; font-family: CodeEditing.monospace-family; link-clicked(url) => { root.open-link(url); } }
-                            if root.operation-body-reference != "": TextInput { text: @tr("Reference not loaded: {}", root.operation-body-reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
-                            if root.operation-body-media.length > 0: VerticalLayout {
+                            if !root.fold-body: VerticalLayout {
                                 spacing: Family.gap-s;
-                                for media[j] in root.operation-body-media: VerticalLayout {
+                                if root.operation-body-description.length > 0: DocMd { width: docs-scroll.visible-width - 8px; blocks: root.operation-body-description; link-clicked(url) => { root.open-link(url); } }
+                                if root.operation-body-reference != "": TextInput { text: @tr("Reference not loaded: {}", root.operation-body-reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                if root.operation-body-media.length > 0: VerticalLayout {
                                     spacing: Family.gap-s;
-                                    HorizontalLayout {
-                                        spacing: Family.gap-m;
-                                        padding-left: 16px;
-                                        Text { text: media.media-type; font-weight: Family.section-weight; font-family: CodeEditing.monospace-family; vertical-alignment: center; }
-                                        Rectangle { horizontal-stretch: 1; }
-                                        if media.schema.length > 0: VerticalLayout {
+                                    for media[j] in root.operation-body-media: VerticalLayout {
+                                        spacing: Family.gap-s;
+                                        HorizontalLayout {
                                             alignment: start;
-                                            GhostButton {
-                                                text: root.operation-body-schema-expanded == j ? @tr("Hide schema") : @tr("Schema");
+                                            spacing: Family.gap-m;
+                                            Text { text: media.media-type; font-weight: Family.section-weight; font-family: CodeEditing.monospace-family; vertical-alignment: center; }
+                                            if media.schema.length > 0: Disclosure {
+                                                text: @tr("Schema");
+                                                expanded: root.operation-body-schema-expanded == j;
                                                 clicked => { root.operation-body-schema-expanded = root.operation-body-schema-expanded == j ? -1 : j; }
                                             }
                                         }
+                                        if media.reference != "": TextInput { text: @tr("Reference not loaded: {}", media.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                        if root.operation-body-schema-expanded == j: DocMd { width: docs-scroll.visible-width - 16px; blocks: media.schema; }
                                     }
-                                    if media.reference != "": TextInput { text: @tr("Reference not loaded: {}", media.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
-                                    if root.operation-body-schema-expanded == j: MarkdownContent { width: docs-scroll.visible-width - 16px; blocks: media.schema; font-family: CodeEditing.monospace-family; }
                                 }
-                            }
-                            if root.operation-body-expanded: VerticalLayout {
-                                spacing: Family.gap-s;
-                                for media in root.operation-body-media: VerticalLayout {
+                                if root.operation-body-expanded: VerticalLayout {
                                     spacing: Family.gap-s;
-                                    for example in media.examples: VerticalLayout {
+                                    for media in root.operation-body-media: VerticalLayout {
                                         spacing: Family.gap-s;
-                                        Text { text: example.name; color: Family.muted; }
-                                        if example.description.length > 0: MarkdownContent { width: docs-scroll.visible-width - 16px; blocks: example.description; font-family: CodeEditing.monospace-family; link-clicked(url) => { root.open-link(url); } }
-                                        if example.value.length > 0: MarkdownContent { width: docs-scroll.visible-width - 16px; blocks: example.value; font-family: CodeEditing.monospace-family; }
-                                        if example.external-url != "": TextInput { text: @tr("External example not loaded: {}", example.external-url); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
-                                        if example.reference != "": TextInput { text: @tr("Reference not loaded: {}", example.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
-                                    }
-                                }
-                            }
-                            if root.operation-body-media.length == 0 && root.operation-body-required: Text { text: @tr("No media types documented."); color: Family.muted; }
-                        }
-                        if root.operation-responses.length > 0: VerticalLayout {
-                            spacing: Family.gap-s;
-                            Text { text: @tr("Responses"); font-weight: Family.section-weight; font-size: Family.title; }
-                            for response[i] in root.operation-responses: VerticalLayout {
-                                spacing: Family.gap-s;
-                                Rectangle { height: 1px; background: Family.hairline; }
-                                HorizontalLayout {
-                                    spacing: Family.gap-m;
-                                    TextInput {
-                                        text: response.status;
-                                        read-only: true;
-                                        width: 72px;
-                                        font-family: CodeEditing.monospace-family;
-                                        font-weight: Family.section-weight;
-                                        color: Palette.foreground;
-                                        selection-background-color: Palette.selection-background;
-                                        selection-foreground-color: Palette.selection-foreground;
-                                    }
-                                    Rectangle { horizontal-stretch: 1; min-width: 0px; }
-                                    if response.has-examples: VerticalLayout {
-                                        alignment: start;
-                                        GhostButton {
-                                            text: root.operation-response-expanded == i ? @tr("Hide examples") : @tr("Examples");
-                                            clicked => {
-                                                if root.operation-response-expanded != i
-                                                    && ((root.operation-response-expanded >= 0 && root.operation-response-expanded != i)
-                                                        || (root.operation-schema-response-expanded >= 0 && root.operation-schema-response-expanded != i)) {
-                                                    root.operation-schema-response-expanded = -1;
-                                                    root.operation-schema-media-expanded = -1;
-                                                }
-                                                root.operation-response-expanded = root.operation-response-expanded == i ? -1 : i;
-                                            }
+                                        for example in media.examples: VerticalLayout {
+                                            spacing: Family.gap-s;
+                                            Text { text: example.name; color: Family.muted; }
+                                            if example.description.length > 0: DocMd { width: docs-scroll.visible-width - 16px; blocks: example.description; link-clicked(url) => { root.open-link(url); } }
+                                            if example.value.length > 0: DocMd { width: docs-scroll.visible-width - 16px; blocks: example.value; }
+                                            if example.external-url != "": TextInput { text: @tr("External example not loaded: {}", example.external-url); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                            if example.reference != "": TextInput { text: @tr("Reference not loaded: {}", example.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
                                         }
                                     }
                                 }
-                                if response.description.length > 0: MarkdownContent {
-                                    width: docs-scroll.visible-width - 48px;
-                                    blocks: response.description;
-                                    font-family: CodeEditing.monospace-family;
-                                    padding-left: 72px;
-                                    padding-right: 0px;
-                                    padding-top: 0px;
-                                    padding-bottom: 0px;
-                                    link-clicked(url) => { root.open-link(url); }
-                                }
-                                if response.reference != "": TextInput { text: @tr("Reference not loaded: {}", response.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
-                                if response.media.length > 0: VerticalLayout {
-                                    spacing: Family.gap-s;
-                                    for media[j] in response.media: VerticalLayout {
+                                if root.operation-body-media.length == 0 && root.operation-body-required: Text { text: @tr("No media types documented."); color: Family.muted; }
+                            }
+                        }
+                        if root.operation-responses.length > 0: VerticalLayout {
+                            padding-top: Family.gap-l;
+                            spacing: Family.gap-s;
+                            SectionHeader {
+                                title: @tr("Responses");
+                                count: root.operation-responses.length;
+                                folded: root.fold-responses;
+                                toggled => { root.fold-responses = !root.fold-responses; }
+                                // Said once here when every response answers in the same format.
+                                if root.operation-media-shared != "": Text { text: root.operation-media-shared; font-family: CodeEditing.monospace-family; color: Family.muted; vertical-alignment: center; }
+                            }
+                            if !root.fold-responses: VerticalLayout {
+                            spacing: Family.gap-s;
+                            for response[i] in root.operation-responses: VerticalLayout {
+                                spacing: Family.gap-m;
+                                Rectangle { height: 1px; background: Family.hairline; }
+                                HorizontalLayout {
+                                    spacing: Family.gap-m;
+                                    VerticalLayout {
+                                        alignment: start;
+                                        // 64 px holds "default".
+                                        TonePill { text: response.status; tone: Family.status-color(response.status); slot: 64px; }
+                                    }
+                                    VerticalLayout {
+                                        alignment: start;
                                         spacing: Family.gap-s;
-                                        HorizontalLayout {
-                                            spacing: Family.gap-m;
-                                            padding-left: 72px;
-                                            Text { text: media.media-type; font-family: CodeEditing.monospace-family; color: Family.muted; vertical-alignment: center; }
-                                            Rectangle { horizontal-stretch: 1; }
-                                            if media.schema.length > 0: VerticalLayout {
+                                        horizontal-stretch: 1;
+                                        min-width: 0px;
+                                        if response.description.length > 0: DocMd {
+                                            width: docs-scroll.visible-width - 84px;
+                                            blocks: response.description;
+                                            link-clicked(url) => { root.open-link(url); }
+                                        }
+                                        if response.reference != "": TextInput { text: @tr("Reference not loaded: {}", response.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                        for media[j] in response.media: VerticalLayout {
+                                            spacing: Family.gap-s;
+                                            if root.operation-media-shared == "" || media.schema.length > 0 || (j == 0 && response.has-examples): HorizontalLayout {
                                                 alignment: start;
-                                                GhostButton {
-                                                    text: root.operation-schema-response-expanded == i && root.operation-schema-media-expanded == j ? @tr("Hide schema") : @tr("Schema");
+                                                spacing: Family.gap-s;
+                                                if root.operation-media-shared == "": Text { text: media.media-type; font-family: CodeEditing.monospace-family; color: Family.muted; vertical-alignment: center; }
+                                                if j == 0 && response.has-examples: Disclosure {
+                                                    text: @tr("Examples");
+                                                    expanded: root.operation-response-expanded == i;
+                                                    clicked => {
+                                                        if root.operation-response-expanded != i
+                                                            && ((root.operation-response-expanded >= 0 && root.operation-response-expanded != i)
+                                                                || (root.operation-schema-response-expanded >= 0 && root.operation-schema-response-expanded != i)) {
+                                                            root.operation-schema-response-expanded = -1;
+                                                            root.operation-schema-media-expanded = -1;
+                                                        }
+                                                        root.operation-response-expanded = root.operation-response-expanded == i ? -1 : i;
+                                                    }
+                                                }
+                                                // Last: the schema is the technical view, examples come first.
+                                                if media.schema.length > 0: Disclosure {
+                                                    text: @tr("Schema");
+                                                    expanded: root.operation-schema-response-expanded == i && root.operation-schema-media-expanded == j;
                                                     clicked => {
                                                         if root.operation-schema-response-expanded == i && root.operation-schema-media-expanded == j {
                                                             root.operation-schema-response-expanded = -1;
@@ -1211,55 +1397,111 @@ export component Main inherits Window {
                                                     }
                                                 }
                                             }
+                                            if media.reference != "": TextInput { text: @tr("Reference not loaded: {}", media.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                            if root.operation-schema-response-expanded == i && root.operation-schema-media-expanded == j: DocMd { width: docs-scroll.visible-width - 84px; blocks: media.schema; }
                                         }
-                                        if media.reference != "": TextInput { text: @tr("Reference not loaded: {}", media.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
-                                        if root.operation-schema-response-expanded == i && root.operation-schema-media-expanded == j: MarkdownContent { width: docs-scroll.visible-width - 16px; blocks: media.schema; font-family: CodeEditing.monospace-family; }
-                                    }
-                                }
-                                if root.operation-response-expanded == i: VerticalLayout {
-                                    for media in response.media: VerticalLayout {
-                                        spacing: Family.gap-s;
-                                        for example in media.examples: VerticalLayout {
-                                            spacing: Family.gap-s;
-                                            Text { text: example.name; color: Family.muted; }
-                                            if example.description.length > 0: MarkdownContent { width: docs-scroll.visible-width - 16px; blocks: example.description; font-family: CodeEditing.monospace-family; link-clicked(url) => { root.open-link(url); } }
-                                            if example.value.length > 0: MarkdownContent { width: docs-scroll.visible-width - 16px; blocks: example.value; font-family: CodeEditing.monospace-family; }
-                                            if example.external-url != "": TextInput { text: @tr("External example not loaded: {}", example.external-url); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
-                                            if example.reference != "": TextInput { text: @tr("Reference not loaded: {}", example.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                        if root.operation-response-expanded == i: VerticalLayout {
+                                            for media in response.media: VerticalLayout {
+                                                spacing: Family.gap-s;
+                                                for example in media.examples: VerticalLayout {
+                                                    spacing: Family.gap-s;
+                                                    Text { text: example.name; color: Family.muted; }
+                                                    if example.description.length > 0: DocMd { width: docs-scroll.visible-width - 84px; blocks: example.description; font-family: CodeEditing.monospace-family; link-clicked(url) => { root.open-link(url); } }
+                                                    if example.value.length > 0: DocMd { width: docs-scroll.visible-width - 84px; blocks: example.value; font-family: CodeEditing.monospace-family; }
+                                                    if example.external-url != "": TextInput { text: @tr("External example not loaded: {}", example.external-url); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                                    if example.reference != "": TextInput { text: @tr("Reference not loaded: {}", example.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
+                                                }
+                                            }
                                         }
                                     }
                                 }
                             }
+                            }
                         }
                         if root.operation-security-defined: VerticalLayout {
+                            padding-top: Family.gap-l;
                             spacing: Family.gap-s;
-                            Text { text: @tr("Security"); font-weight: Family.section-weight; font-size: Family.title; }
-                            if root.operation-security.length == 0: Text { text: @tr("No authentication required."); color: Family.muted; }
-                            for requirement[i] in root.operation-security: HorizontalLayout {
-                                spacing: Family.gap-m;
-                                if i > 0: Text { text: @tr("OR"); color: Family.muted; }
-                                if requirement.schemes.length == 0: Text { text: @tr("Anonymous access"); color: Family.muted; }
-                                for scheme[j] in requirement.schemes: HorizontalLayout {
-                                    spacing: Family.gap-s;
-                                    if j > 0: Text { text: @tr("AND"); color: Family.muted; }
-                                    Text { text: scheme.name; font-family: CodeEditing.monospace-family; }
-                                    if scheme.details != "": Text { text: scheme.details; color: Family.muted; }
+                            SectionHeader {
+                                title: @tr("Security");
+                                folded: root.fold-security;
+                                toggled => { root.fold-security = !root.fold-security; }
+                                // The token is entered in the same box as the sidebar's Authorize.
+                                if root.operation-security.length > 0: GhostButton { framed: true; text: @tr("Authorize"); enabled: root.remote-value != ""; clicked => { root.open-authorize(); } }
+                            }
+                            if !root.fold-security: VerticalLayout {
+                                spacing: Family.gap-s;
+                                if root.operation-security.length == 0: Text { text: @tr("No authentication required."); color: Family.muted; }
+                                for requirement[i] in root.operation-security: HorizontalLayout {
+                                    alignment: start;
+                                    spacing: Family.gap-m;
+                                    if i > 0: Text { text: @tr("OR"); color: Family.muted; vertical-alignment: center; }
+                                    if requirement.schemes.length == 0: Text { text: @tr("Anonymous access"); color: Family.muted; vertical-alignment: center; }
+                                    for scheme[j] in requirement.schemes: HorizontalLayout {
+                                        alignment: start;
+                                        spacing: Family.gap-m;
+                                        if j > 0: Text { text: @tr("AND"); color: Family.muted; vertical-alignment: center; }
+                                        Text { text: scheme.name; font-family: CodeEditing.monospace-family; vertical-alignment: center; }
+                                        if scheme.details != "": VerticalLayout {
+                                            alignment: center;
+                                            NeutralBadge { text: scheme.details == "http: bearer" ? @tr("Bearer token") : scheme.details; }
+                                        }
+                                    }
                                 }
                             }
                         }
                         if root.operation-servers.length > 0: VerticalLayout {
+                            padding-top: Family.gap-l;
                             spacing: Family.gap-s;
-                            Text { text: @tr("Servers"); font-weight: Family.section-weight; font-size: Family.title; }
-                            for server in root.operation-servers: VerticalLayout {
+                            SectionHeader {
+                                title: @tr("Servers");
+                                count: root.operation-servers.length;
+                                folded: root.fold-servers;
+                                toggled => { root.fold-servers = !root.fold-servers; }
+                            }
+                            if !root.fold-servers: VerticalLayout {
                                 spacing: Family.gap-s;
-                                TextInput { text: server.url; read-only: true; font-family: CodeEditing.monospace-family; color: Palette.foreground; selection-background-color: Palette.selection-background; selection-foreground-color: Palette.selection-foreground; }
-                                if server.description.length > 0: MarkdownContent { width: docs-scroll.visible-width - 8px; blocks: server.description; font-family: CodeEditing.monospace-family; link-clicked(url) => { root.open-link(url); } }
+                                // URL, its name, and on the right the action: one 32 px row each, like the parameters.
+                                for server in root.operation-servers: HorizontalLayout {
+                                    height: Family.control-height;
+                                    spacing: Family.gap-l;
+                                    server-url := TextInput { text: server.url; read-only: true; horizontal-stretch: 0; vertical-alignment: center; font-family: CodeEditing.monospace-family; color: Palette.foreground; selection-background-color: Palette.selection-background; selection-foreground-color: Palette.selection-foreground; }
+                                    // Its name sits beside the URL and the action beside the name, not at the far edge. The block
+                                    // needs an explicit width, so the text is measured once on a line of its own (the source is close
+                                    // enough), and a long description wraps within what the URL and the action leave.
+                                    if server.description.length > 0: VerticalLayout {
+                                        private property <length> room: max(120px, docs-scroll.visible-width - 8px - server-url.preferred-width - 3 * Family.gap-l - 150px);
+                                        width: min(desc-probe.preferred-width + 4px, self.room);
+                                        alignment: start;
+                                        // The markdown block carries a little space under its text: this puts the line level with the URL.
+                                        padding-top: 7px;
+                                        Rectangle { width: 0px; height: 0px; desc-probe := StyledText { visible: false; text: server.description[0].text; default-font-size: Family.body; } }
+                                        DocMd { width: parent.width; blocks: server.description; link-clicked(url) => { root.open-link(url); } }
+                                    }
+                                    // Picks this server as the remote the requests are sent to.
+                                    if server.usable && server.url != root.remote-value: GhostButton { framed: true; text: @tr("Use as remote"); clicked => { root.set-remote(server.url); } }
+                                    // State, not an action: no frame, a check instead.
+                                    if server.usable && server.url == root.remote-value: HorizontalLayout {
+                                        spacing: Family.gap-s;
+                                        VerticalLayout { alignment: center; Image { source: @image-url("icons/circle-check.svg"); colorize: Family.success; width: 16px; height: 16px; } }
+                                        Text { text: @tr("Current remote"); color: Family.muted; vertical-alignment: center; }
+                                    }
+                                    Rectangle { horizontal-stretch: 1; }
+                                }
                             }
                         }
                         if root.operation-references.length > 0: VerticalLayout {
+                            padding-top: Family.gap-l;
                             spacing: Family.gap-s;
                             Text { text: @tr("External references (not loaded)"); font-weight: Family.section-weight; font-size: Family.title; }
                             for reference in root.operation-references: TextInput { text: reference; read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; selection-background-color: Palette.selection-background; selection-foreground-color: Palette.selection-foreground; }
+                        }
+                        // Out of the way of Try, and set apart: deleting is the one action here that cannot be undone.
+                        VerticalLayout {
+                            padding-top: Family.gap-xl;
+                            padding-bottom: Family.gap-l;
+                            spacing: Family.gap-l;
+                            Rectangle { height: 1px; background: Family.hairline; }
+                            HorizontalLayout { alignment: start; DangerButton { text: @tr("Delete operation…"); clicked => { StepState.open(3); } } }
                         }
                     }
                 }
@@ -1383,6 +1625,7 @@ export component Main inherits Window {
                         vertical-alignment: center;
                     }
                     if !root.has-contract: GhostButton {
+                        framed: true;
                         text: @tr("Edit environments…");
                         clicked => { root.manage-envs(); root.envs-open = true; }
                     }
@@ -1724,14 +1967,17 @@ export component Main inherits Window {
                                 }
                                 Rectangle { horizontal-stretch: 1; }
                                 GhostButton {
+                                    framed: true;
                                     text: @tr("Copy");
                                     clicked => { response-text.copy-all(); }
                                 }
                                 GhostButton {
+                                    framed: true;
                                     text: @tr("Open in editor");
                                     clicked => { root.open-external(panel.shown); }
                                 }
                                 GhostButton {
+                                    framed: true;
                                     text: @tr("Find");
                                     clicked => { root.search-open = true; root.search-focus += 1; }
                                 }

@@ -32,6 +32,15 @@ export global Family {
         if method == "DELETE" { return root.danger; }
         return Palette.foreground;
     }
+    // Response status classes. `default` and ranges such as `2XX` are not numbers and stay muted.
+    public pure function status-color(status: string) -> color {
+        if !status.is-float() { return root.muted; }
+        if status.to-float() >= 500 { return root.danger; }
+        if status.to-float() >= 400 { return root.warning; }
+        if status.to-float() >= 300 { return root.info; }
+        if status.to-float() >= 200 { return root.success; }
+        return root.muted;
+    }
     // The dim behind a dialog. Lighter on light: the dark one turns a white window into a grey slab.
     out property <color> scrim: root.dark ? #000000a0 : #0000004d;
 

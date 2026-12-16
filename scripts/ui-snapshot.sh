@@ -60,6 +60,8 @@ for name in "${names[@]}"; do
       sleep 0.2
     done
     [ -n "$WINDOW_ID" ] || { echo "No visible app window for $name-$mode" >&2; exit 1; }
+    # No window manager: without this the window can open partly off-screen and the capture is clipped.
+    DISPLAY=$DISPLAY_NUM xdotool windowmove "$WINDOW_ID" 0 0
     if [[ -n ${WINDOW_SIZE:-} ]]; then
       DISPLAY=$DISPLAY_NUM xdotool windowsize "$WINDOW_ID" "${WINDOW_SIZE%x*}" "${WINDOW_SIZE#*x}"
     fi

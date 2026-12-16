@@ -204,11 +204,18 @@ export component GhostButton inherits Rectangle {
     in property <string> text;
     in property <bool> plus: false;
     in property <bool> enabled: true;
+    // A frame and a resting tint, for an action that is the point of its row (Authorize, Use as remote): the quiet
+    // default reads as a label until it is hovered.
+    in property <bool> framed: false;
     callback clicked();
     height: Family.control-height;
     border-radius: Family.control-radius;
+    border-width: root.framed ? 1px : 0px;
+    border-color: Palette.foreground.with-alpha(0.3);
     opacity: root.enabled ? 1 : 0.4;
-    background: root.enabled && touch.pressed ? Palette.foreground.with-alpha(0.16) : root.enabled && touch.has-hover ? Palette.foreground.with-alpha(0.1) : transparent;
+    background: root.enabled && touch.pressed ? Palette.foreground.with-alpha(root.framed ? 0.18 : 0.16)
+        : root.enabled && touch.has-hover ? Palette.foreground.with-alpha(root.framed ? 0.12 : 0.1)
+        : root.framed ? Palette.foreground.with-alpha(0.06) : transparent;
     preferred-width: row.preferred-width;
     accessible-role: button;
     accessible-label: root.text;
@@ -237,7 +244,7 @@ export component GhostButton inherits Rectangle {
         spacing: 6px;
         alignment: center;
         if root.plus: VerticalLayout { alignment: center; PlusIcon { tone: Palette.foreground.with-alpha(0.8); } }
-        Text { text: root.text; color: Palette.foreground.with-alpha(0.9); vertical-alignment: center; }
+        Text { text: root.text; color: root.framed ? Palette.foreground : Palette.foreground.with-alpha(0.9); vertical-alignment: center; }
     }
 }
 
@@ -398,6 +405,9 @@ export component FilterBar inherits Rectangle {
     // Optional 16 px icon before a label and its colour (same index); a segment without one looks as before.
     in property <[image]> icons;
     in property <[color]> tones;
+    // Optional number chip after a label (0 shows none) and its colour, same index. The chip's slot is part of the width.
+    in property <[int]> counts;
+    in property <[color]> count-tones;
     in-out property <int> selected;
     // Sort headers: clicking the selected chip again flips `flip` (the page draws the arrow in the label).
     in property <bool> toggle-again;
@@ -431,7 +441,7 @@ export component FilterBar inherits Rectangle {
         for label[i] in root.labels : Rectangle {
             // Grows with the label so longer translations are not clipped. Measured in bold, so picking a chip (which
             // turns its label bold) never changes its width or moves its neighbours.
-            width: max(64px, chip-size.preferred-width + 20px + (root.icons.length > 0 ? 22px : 0px));
+            width: max(64px, chip-size.preferred-width + 20px + (root.icons.length > 0 ? 22px : 0px) + (root.counts[i] > 99 ? 42px : root.counts[i] > 0 ? 32px : 0px));
             border-radius: Family.control-radius - 2px;
             // Raised: lighter than the track in both themes (the dark page background is darker than the track).
             background: root.selected == i ? (Family.dark ? Palette.foreground.with-alpha(0.16) : Palette.background) : fta.has-hover ? Palette.foreground.with-alpha(0.08) : transparent;
@@ -447,6 +457,16 @@ export component FilterBar inherits Rectangle {
                 // The slot is kept (empty) on segments without an icon, so picking one never changes any width.
                 if root.icons.length > 0 : VerticalLayout { alignment: center; Icon { source: root.icons[i]; tone: root.tones[i]; width: 16px; height: 16px; } }
                 Text { text: label; color: root.selected == i ? Palette.foreground : Family.muted; font-weight: root.selected == i ? Family.section-weight : 400; horizontal-alignment: center; vertical-alignment: center; }
+                if root.counts[i] > 0 : VerticalLayout {
+                    alignment: center;
+                    Rectangle {
+                        width: root.counts[i] > 99 ? 36px : 26px;
+                        height: 18px;
+                        border-radius: 9px;
+                        background: root.count-tones[i].with-alpha(0.2);
+                        Text { text: "\{root.counts[i]}"; font-size: Family.caption; font-weight: Family.section-weight; color: root.count-tones[i]; horizontal-alignment: center; vertical-alignment: center; }
+                    }
+                }
             }
             fta := TouchArea { clicked => { fs.focus(); root.pick(i); } }
         }

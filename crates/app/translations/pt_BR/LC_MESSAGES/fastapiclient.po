@@ -52,10 +52,6 @@ msgid "Overview"
 msgstr "Visão geral"
 
 msgctxt "Main"
-msgid "Problems ({})"
-msgstr "Problemas ({})"
-
-msgctxt "Main"
 msgid "Testing draft"
 msgstr "Testando rascunho"
 
@@ -1484,20 +1480,40 @@ msgid "Default"
 msgstr "Padrão"
 
 msgctxt "Main"
-msgid "Hide details"
-msgstr "Ocultar detalhes"
-
-msgctxt "Main"
 msgid "Examples"
 msgstr "Exemplos"
 
 msgctxt "Main"
-msgid "Hide examples"
-msgstr "Ocultar exemplos"
+msgid "Request body"
+msgstr "Corpo da requisição"
 
 msgctxt "Main"
-msgid "Hide schema"
-msgstr "Ocultar esquema"
+msgid "Responses"
+msgstr "Respostas"
+
+msgctxt "Main"
+msgid "Security"
+msgstr "Segurança"
+
+msgctxt "Main"
+msgid "Servers"
+msgstr "Servidores"
+
+msgctxt "Main"
+msgid "Use as remote"
+msgstr "Usar como servidor remoto"
+
+msgctxt "Main"
+msgid "Current remote"
+msgstr "Servidor remoto atual"
+
+msgctxt "CopyButton"
+msgid "Copy"
+msgstr "Copiar"
+
+msgctxt "CopyButton"
+msgid "Copied"
+msgstr "Copiado"
 
 msgctxt "Main"
 msgid "No media types documented."

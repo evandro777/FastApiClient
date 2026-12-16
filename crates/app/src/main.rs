@@ -818,9 +818,9 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
             body.is_some_and(|body| body.media.iter().any(|media| !media.examples.is_empty())),
         );
         ui.set_operation_body_reference(body.and_then(|body| body.reference.as_deref()).unwrap_or("").into());
-        ui.set_operation_responses(openapi_docs_view::responses(
-            docs.map_or(&[][..], |docs| docs.responses.as_slice()),
-        ));
+        let responses = docs.map_or(&[][..], |docs| docs.responses.as_slice());
+        ui.set_operation_media_shared(openapi_docs_view::shared_media(responses).into());
+        ui.set_operation_responses(openapi_docs_view::responses(responses));
         let security = docs.and_then(|docs| docs.security.as_ref());
         ui.set_operation_security_defined(security.is_some());
         ui.set_operation_security(openapi_docs_view::security(security.map_or(&[][..], Vec::as_slice)));
@@ -830,6 +830,11 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
         ui.set_operation_references(ModelRc::new(VecModel::from(docs.map_or_else(Vec::new, |docs| {
             docs.references.iter().cloned().map(SharedString::from).collect()
         }))));
+        ui.set_fold_parameters(false);
+        ui.set_fold_body(false);
+        ui.set_fold_responses(false);
+        ui.set_fold_security(false);
+        ui.set_fold_servers(false);
         ui.set_operation_body_expanded(false);
         ui.set_operation_body_schema_expanded(-1);
         ui.set_operation_parameter_expanded(-1);

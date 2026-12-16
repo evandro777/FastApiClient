@@ -612,10 +612,12 @@ dependencies = [
 name = "code-edit"
 version = "0.1.0"
 dependencies = [
+ "icu_properties",
  "roxmltree",
  "serde_json",
  "syntect",
  "unicode-linebreak",
+ "unicode-segmentation",
  "unicode-width",
 ]
 

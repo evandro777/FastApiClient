@@ -293,7 +293,7 @@ pub fn workspace(mode: usize) -> Workspace {
             let get = &mut document["paths"]["/pets/{petId}"]["get"];
             get["tags"] = serde_json::json!(["Pets"]);
             get["description"] = format!(
-                "{}\n\n- **Bold** item\n- [Link](https://example.test/guide)\n\n| Field | Type |\n| --- | --- |\n| id | integer |\n\n![private image](file:///etc/passwd)",
+                "{}\n\n- **Bold** item\n- [Link](https://example.test/guide)\n\n| Field | Type | Meaning |\n| --- | --- | --- |\n| id | integer | A long meaning that has to wrap inside its cell, because the column is narrow. |\n| reply.not_applicable | boolean | true when the reply was marked as not applicable. |\n| `competency` | object | Competency answered. |\n| `competency.id` | integer | Competency ID. |\n| `competency.type` | integer | Type of the competency:<br>- `1`: behavioral.<br>- `2`: results. |\n| `reply.not_applicable` | boolean | `true` when the reply was marked as not applicable. |\n| created_at | datetime or null | Creation date of the reply; not necessarily the submission date. ISO 8601 with time zone; null when missing or invalid. |\n| `deadlines.participant_appraisal_at` | datetime or null | Deadline of the participant's own appraisal. ISO 8601 with time zone; null when missing or invalid. |\n| `deadlines.manager_appraisal_at` | datetime or null | Deadline of the manager's appraisal. ISO 8601 with time zone; null when missing or invalid. |\n| `deadlines.stakeholder_appraisal_at` | datetime or null | Deadline of the other appraisers' appraisals. ISO 8601 with time zone; null when missing or invalid. |\n| `deadlines.final_at` | datetime or null | Final deadline of the appraisal. ISO 8601 with time zone; null when missing or invalid. |\n| `deadlines.calibration_at` | datetime or null | Deadline of the calibration meeting, when the company uses one. ISO 8601 with time zone; null when missing or invalid. |\n| `deadlines.feedback_at` | datetime or null | Deadline of the feedback conversation between manager and participant. ISO 8601 with time zone; null when missing or invalid. |\n\nExample request\n\n```bash\ncurl --request GET 'https://sandbox.feedz.example.test/v3/integration/appraisals/123/replies?page=1' \\\n  --header 'Authorization: Bearer $API_TOKEN' \\\n  --header 'Accept: application/json'\n```\n\nTo reproduce the 400 on paging, send `page=0`.",
                 "Fetch a pet by its catalog identifier. A long description has to wrap inside the page. ".repeat(4)
             )
             .into();
@@ -309,6 +309,7 @@ pub fn workspace(mode: usize) -> Workspace {
                     "id": {"type": "integer"}, "name": {"type": "string"}
                 }}}
             });
+            document["servers"][0]["description"] = "Sandbox".into();
             let get = &mut document["paths"]["/pets/{petId}"]["get"];
             get["operationId"] = serde_json::json!("getPet");
             get["parameters"].as_array_mut().unwrap().push(serde_json::json!({
@@ -326,8 +327,9 @@ pub fn workspace(mode: usize) -> Workspace {
                         "schema": {"$ref": "#/components/schemas/Pet"},
                         "example": {"id": 42, "name": "Milo"}
                     }}},
-                "401": {"description": "The token is missing or invalid."},
-                "404": {"description": "No pet exists with this identifier."}
+                "401": {"description": "The token is missing, invalid or not registered for this user, the user is not an administrator, or the company is inactive. A malformed token can return `400` or `422` instead of `401`, so check both."},
+                "404": {"description": "No pet exists with this identifier."},
+                "default": {"description": "Any other failure."}
             });
             if mode == 2 {
                 get["responses"]["429"] = serde_json::json!({"description": "Too many requests. Try again later."});

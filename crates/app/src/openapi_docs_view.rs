@@ -101,6 +101,24 @@ pub(crate) fn responses(items: &[openapi::ResponseDoc]) -> ModelRc<DocResponse> 
     )
 }
 
+/// The one media type every response uses, or "" when they differ or a response offers several: the view then
+/// names it once instead of on every row.
+pub(crate) fn shared_media(items: &[openapi::ResponseDoc]) -> String {
+    let mut types = items
+        .iter()
+        .flat_map(|response| &response.media)
+        .map(|media| media.media_type.as_str());
+    let Some(first) = types.next() else {
+        return String::new();
+    };
+    let one_each = items.iter().all(|response| response.media.len() <= 1);
+    if one_each && types.all(|other| other == first) {
+        first.to_string()
+    } else {
+        String::new()
+    }
+}
+
 pub(crate) fn security(items: &[Vec<openapi::SecuritySchemeDoc>]) -> ModelRc<DocRequirement> {
     model(
         items
@@ -126,8 +144,49 @@ pub(crate) fn servers(items: &[openapi::ServerDoc]) -> ModelRc<DocServer> {
             .iter()
             .map(|server| DocServer {
                 url: server.url.clone().into(),
+                usable: openapi::remote_url(&server.url).is_some(),
                 description: markdown(&server.description),
             })
             .collect(),
     )
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn response(types: &[&str]) -> openapi::ResponseDoc {
+        openapi::ResponseDoc {
+            status: "200".into(),
+            description: String::new(),
+            media: types
+                .iter()
+                .map(|media_type| openapi::MediaDoc {
+                    media_type: (*media_type).into(),
+                    examples: vec![],
+                    schema: None,
+                    reference: None,
+                })
+                .collect(),
+            reference: None,
+        }
+    }
+
+    #[test]
+    fn a_media_type_is_shared_only_when_every_response_uses_the_same_one() {
+        assert_eq!(
+            shared_media(&[
+                response(&["application/json"]),
+                response(&[]),
+                response(&["application/json"])
+            ]),
+            "application/json"
+        );
+        assert_eq!(
+            shared_media(&[response(&["application/json"]), response(&["text/plain"])]),
+            ""
+        );
+        assert_eq!(shared_media(&[response(&["application/json", "text/plain"])]), "");
+        assert_eq!(shared_media(&[response(&[])]), "");
+    }
 }
