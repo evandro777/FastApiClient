@@ -40,6 +40,12 @@ pub fn pointer(ws: &Workspace) -> Option<&str> {
         .or_else(|| ws.request_parts()?.2.openapi_operation.as_deref())
 }
 
+/// Operations that declare the same servers share one Remote choice; a URL picked for one list (say `/v2`) must not
+/// reach endpoints that declare another (`/v3`).
+fn server_group(document: &serde_json::Value, pointer: &str) -> String {
+    openapi::remotes(document, Some(pointer)).join(" ")
+}
+
 impl Session {
     fn remote(
         &self,
@@ -48,15 +54,10 @@ impl Session {
         request: Option<&Request>,
         document: &serde_json::Value,
     ) -> Option<String> {
-        if let Some(remote) = self.remotes.get(&(owner.to_owned(), pointer.to_owned())) {
+        if let Some(remote) = self.remotes.get(&(owner.to_owned(), server_group(document, pointer))) {
             return Some(remote.clone());
         }
         let choices = openapi::remotes(document, Some(pointer));
-        if let Some(remote) = self.remotes.get(&(owner.to_owned(), String::new()))
-            && (choices.contains(remote) || !openapi::remotes(document, None).contains(remote))
-        {
-            return Some(remote.clone());
-        }
         request.and_then(openapi::case_remote).or_else(|| {
             // A legacy case with a templated base keeps resolving it until the user picks a remote.
             request.is_none().then(|| choices.into_iter().next()).flatten()
@@ -376,7 +377,19 @@ pub fn wire(ui: &Main, c: &Ctx) {
                     draft.remote = Some(remote);
                     false
                 } else {
-                    state.remotes.insert((owner.clone(), operation), remote);
+                    if let Some(document) = c
+                        .app
+                        .borrow()
+                        .ws
+                        .projects
+                        .iter()
+                        .find(|project| project.id == owner)
+                        .and_then(|project| project.openapi.as_ref())
+                    {
+                        state
+                            .remotes
+                            .insert((owner.clone(), server_group(document, &operation)), remote);
+                    }
                     true
                 }
             };

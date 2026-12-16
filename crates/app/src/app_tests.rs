@@ -52,6 +52,7 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
     creation(&ui, &c);
     contract_drafts(&ui, &c);
     openapi_workspace(&ui, &c, events);
+    remote_follows_project(&ui, &c);
     case_values(&ui, &c);
     contract_steps(&ui, &c);
     contract_body(&ui, &c);
@@ -837,6 +838,44 @@ fn openapi_workspace(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() + Se
     ui.invoke_try_endpoint();
     assert!(!ui.get_has_response());
     assert_eq!(ui.get_url(), "https://example.test/api/draft");
+}
+
+fn remote_follows_project(ui: &Main, c: &Ctx) {
+    let ok = serde_json::json!({"200": {"description": "OK"}});
+    let document = serde_json::json!({
+        "openapi": "3.1.0", "info": {"title": "Remotes", "version": "1"},
+        "servers": [{"url": "https://production.test"}, {"url": "https://sandbox.test"}],
+        "paths": {
+            "/a": {"get": {"responses": ok.clone()}},
+            "/b": {"get": {"responses": ok.clone()}},
+            "/c": {"get": {"servers": [{"url": "https://files.test/v3"}], "responses": ok.clone()}},
+            "/d": {"get": {"servers": [{"url": "https://files.test/v3"}], "responses": ok}}
+        }
+    });
+    let project = openapi::import(&document.to_string()).unwrap().0;
+    c.app.borrow_mut().ws = Workspace::new(vec![project]);
+    let pick = |operation, remote: Option<&str>| {
+        c.app.borrow_mut().ws.select_operation(0, operation);
+        refresh(ui, c, true);
+        if let Some(remote) = remote {
+            ui.invoke_set_remote(remote.into());
+        }
+        ui.get_remote_value().to_string()
+    };
+    pick(0, Some("https://sandbox.test"));
+    assert_eq!(pick(1, None), "https://sandbox.test");
+    let project = c.app.borrow().ws.projects[0].clone();
+    let mut case = project.requests[1].clone();
+    c.openapi_session
+        .borrow()
+        .configure(&project.id, &project, &[], &mut case);
+    assert_eq!(case.url, "https://sandbox.test/b");
+    pick(1, Some("http://localhost:8080"));
+    assert_eq!(pick(0, None), "http://localhost:8080");
+    assert_eq!(pick(2, None), "https://files.test/v3");
+    pick(2, Some("http://localhost:8080/v3"));
+    assert_eq!(pick(3, None), "http://localhost:8080/v3");
+    assert_eq!(pick(0, None), "http://localhost:8080");
 }
 
 /// The state follows the editor before anything is saved, and a path value stays with its case.

@@ -79,6 +79,7 @@ System deps: `libfontconfig-dev libxkbcommon-dev libxkbcommon-x11-dev libx11-dev
 
 ## OpenAPI workspace
 
+- The Remote choice is session memory keyed by project and the operation's server list (`server_group`): never carry it, custom URLs included, to operations declaring other servers.
 - **Try draft** loads a single-case temporary project outside `Workspace`, with a distinct request key and response cache. Keep its editor values on the temporary project in `flush` and tear it down before reloading the normal editor. Remote choices made during draft testing are temporary. Authorize tokens are in memory under the real project ID and normalized remote, including the base path. Apply them only to the interactive case, scope its HTTP redirects to that remote, and keep runtime overrides out of persisted cases and the applied dependency cache.
 - An open operation is `Workspace::operation()` while `sel` is the project itself (`selected-kind` 3). `current` and `delete` refuse in that state; any new action keyed on `sel.kind() == Project` must check `operation()` first, or it acts on the whole project.
 - Contract edits go only to `openapi_draft` (`core/contract.rs`); `apply` is the one writer of `openapi`. Bindings stay JSON pointers: structured renames/removals under `/paths/` are recorded in `openapi_moves` and rewritten on Apply, and Source edits are matched by method and route shape or confirmed as orphans (prompt kind 13).
