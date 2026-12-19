@@ -401,13 +401,15 @@ export component Sidebar inherits Rectangle {
                             spacing: 6px;
                             // A case sits under its operation, which already shows the method.
                             if (row.kind == 2 || row.kind == 3) && row.method != "": MethodBadge { method: row.method; }
+                            // A saved case of an operation: the arrow ties it to the route above.
+                            if row.kind == 2 && row.method == "": Text { text: "↳"; color: Family.muted; vertical-alignment: center; }
                             // Tells a folder apart from a tag heading, which is also bold.
                             if row.kind == 1: VerticalLayout {
                                 alignment: center;
                                 Icon { source: @image-url("icons/folder.svg"); width: 14px; height: 14px; }
                             }
                             Text {
-                                text: row.kind == 5 ? @tr("Unbound requests") : row.kind == 4 && row.text == "" ? @tr("Other") : row.text;
+                                text: row.kind == 5 ? @tr("Not in the contract") : row.kind == 4 && row.text == "" ? @tr("Other") : row.text;
                                 overflow: elide;
                                 min-width: 0px;
                                 horizontal-stretch: 1;

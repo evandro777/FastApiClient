@@ -742,6 +742,49 @@ fn publish(
     state.set_status(status);
 }
 
+/// A readable headline and the field inside it for a validator path: either a JSON Pointer
+/// (`#/paths/~1pets/get/operationId`) or roas' bracketed form (`#.paths[/pets].get.tags[0]`).
+/// Anything else (components, info) keeps its dotted path as the headline.
+fn friendly_path(path: &str) -> (String, String) {
+    let rest = path.strip_prefix('#').unwrap_or(path);
+    let segments: Vec<String> = if let Some(pointer) = rest.strip_prefix('/') {
+        pointer
+            .split('/')
+            .map(|s| s.replace("~1", "/").replace("~0", "~"))
+            .collect()
+    } else if let Some(bracketed) = rest.strip_prefix(".paths[").and_then(|r| r.split_once(']')) {
+        let tail = bracketed.1.split(['.', '[', ']']).filter(|s| !s.is_empty());
+        ["paths".to_owned(), bracketed.0.to_owned()]
+            .into_iter()
+            .chain(tail.map(str::to_owned))
+            .collect()
+    } else {
+        return (String::new(), String::new());
+    };
+    const METHODS: [&str; 8] = ["get", "put", "post", "delete", "options", "head", "patch", "trace"];
+    let join = |from: usize| {
+        let mut parts: Vec<&str> = Vec::new();
+        // List positions ("0") add nothing to a headline; roas also repeats the key, so `tags[0].tags[0]` is `tags`.
+        for segment in segments
+            .iter()
+            .skip(from)
+            .filter(|s| !s.bytes().all(|b| b.is_ascii_digit()))
+        {
+            if parts.last() != Some(&segment.as_str()) {
+                parts.push(segment);
+            }
+        }
+        parts.join(" › ")
+    };
+    match segments.as_slice() {
+        [paths, route, method, ..] if paths == "paths" && METHODS.contains(&method.as_str()) => {
+            (format!("{} {route}", method.to_ascii_uppercase()), join(3))
+        }
+        [paths, route, ..] if paths == "paths" => (route.clone(), join(2)),
+        _ => (join(0), String::new()),
+    }
+}
+
 fn diagnostic_model(groups: Vec<PlainGroup>) -> ModelRc<DiagnosticGroup> {
     let mut warning_section_started = false;
     ModelRc::new(VecModel::from(
@@ -750,7 +793,10 @@ fn diagnostic_model(groups: Vec<PlainGroup>) -> ModelRc<DiagnosticGroup> {
             .map(|(path, severity, items)| {
                 let warning_start = severity == 1 && !warning_section_started;
                 warning_section_started |= severity == 1;
+                let (title, detail) = friendly_path(&path);
                 DiagnosticGroup {
+                    title: title.into(),
+                    detail: detail.into(),
                     path: path.into(),
                     severity,
                     count: items.len() as i32,
@@ -760,7 +806,7 @@ fn diagnostic_model(groups: Vec<PlainGroup>) -> ModelRc<DiagnosticGroup> {
                             .into_iter()
                             .map(|(rule_id, message, offset)| Diagnostic {
                                 rule_id: rule_id.into(),
-                                message: message.into(),
+                                message: message.replace('`', "").into(),
                                 offset,
                             })
                             .collect::<Vec<_>>(),

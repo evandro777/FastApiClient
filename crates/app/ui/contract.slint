@@ -1,14 +1,14 @@
 // Design and Source: two views of one contract draft.
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { CodeEdit, CodeEditing } from "code-edit.slint";
-import { CloseButton, GhostButton, SearchBox, StepButton, TabItem } from "controls.slint";
+import { CloseButton, DangerButton, GhostButton, SearchBox, StepButton, TabItem } from "controls.slint";
 import { Divider } from "divider.slint";
 import { Family } from "family.slint";
 
 // One member of the open node. `kind`: 0 text, 1 number, 2 boolean, 3 object, 4 list, 5 null.
 export struct FieldRow { key: string, label: string, kind: int, value: string, count: int, long: bool, renamable: bool }
 export struct Diagnostic { rule-id: string, message: string, offset: int }
-export struct DiagnosticGroup { path: string, severity: int, count: int, warning-start: bool, items: [Diagnostic] }
+export struct DiagnosticGroup { title: string, detail: string, path: string, severity: int, count: int, warning-start: bool, items: [Diagnostic] }
 export struct BreadcrumbItem { label: string, pointer: string }
 export struct EndpointLink { title: string, detail: string, pointer: string }
 
@@ -37,6 +37,9 @@ export global ContractState {
     in property <bool> operation-checking;
     in property <bool> operation-scope-available;
     in-out property <bool> all-problems;
+    // The strip under the tabs: whenever there is something to apply or a state to explain.
+    out property <bool> draft-bar-shown: self.draft || (self.view == 2 && self.source-rejected)
+        || (self.view != 0 && (self.status == 1 || self.status == 3 || (self.view == 3 && !self.scoped-problems)));
     out property <bool> scoped-problems: self.operation-scope-available && !self.apply-blocked && !self.all-problems;
     out property <int> problem-errors: self.scoped-problems ? self.operation-errors : self.status == 1 ? 1 : self.errors;
     out property <int> problem-warnings: self.scoped-problems ? self.operation-warnings : self.warnings;
@@ -142,7 +145,7 @@ component DiagnosticLine inherits VerticalLayout {
                 vertical-alignment: center;
             }
             if root.item.offset >= 0: GhostButton {
-                text: @tr("Open");
+                text: @tr("Show in Source");
                 clicked => { ContractState.open-finding(root.path, root.item.offset); }
             }
             GhostButton {
@@ -164,11 +167,10 @@ component DiagnosticGroupView inherits VerticalLayout {
     if root.group.warning-start: HorizontalLayout {
         height: 24px;
         spacing: 8px;
-        Rectangle { height: 1px; horizontal-stretch: 1; background: Family.hairline; }
-        Text { text: @tr("Warnings"); color: Family.warning; vertical-alignment: center; }
-        if root.errors > 0: Text {
+        Text {
             text: root.warnings == 1 ? @tr("1 warning") : @tr("{} warnings", root.warnings);
             color: Family.warning;
+            font-weight: Family.section-weight;
             vertical-alignment: center;
         }
         Rectangle { height: 1px; horizontal-stretch: 1; background: Family.hairline; }
@@ -181,15 +183,24 @@ component DiagnosticGroupView inherits VerticalLayout {
             color: root.group.severity == 1 ? Family.warning : root.group.severity == 2 ? Family.info : Family.danger;
         }
         Text {
-            text: root.group.path == "" ? @tr("Syntax error") : root.group.path;
+            text: root.group.path == "" ? @tr("Syntax error") : root.group.title != "" ? root.group.title : root.group.path;
             font-family: CodeEditing.monospace-family;
+            font-weight: Family.section-weight;
+            overflow: elide;
+            min-width: 0px;
+            horizontal-stretch: root.group.detail == "" ? 1 : 0;
+            vertical-alignment: center;
+        }
+        if root.group.detail != "": Text {
+            text: "› " + root.group.detail;
+            color: Family.muted;
             overflow: elide;
             min-width: 0px;
             horizontal-stretch: 1;
             vertical-alignment: center;
         }
-        Text {
-            text: root.group.count == 1 ? @tr("1 finding") : @tr("{} findings", root.group.count);
+        if root.group.count > 1: Text {
+            text: @tr("{} findings", root.group.count);
             color: Family.muted;
         }
     }
@@ -200,23 +211,28 @@ component DiagnosticGroupView inherits VerticalLayout {
     }
 }
 
-component DraftBar inherits HorizontalLayout {
+export component DraftBar inherits HorizontalLayout {
     callback try-draft();
     private property <bool> show-counts: ContractState.view == 3 && !ContractState.scoped-problems;
-    private property <bool> show-summary: root.show-counts || ContractState.status == 1 || ContractState.status == 3;
+    private property <bool> show-summary: root.show-counts || ContractState.status == 1 || ContractState.status == 3
+        || ContractState.draft;
+    private property <bool> can-edit: ContractState.draft || (ContractState.view == 2 && ContractState.source-rejected);
     height: 32px;
     spacing: 8px;
     if !root.show-summary: Rectangle { horizontal-stretch: 1; }
     if root.show-summary: Text {
-        text: ContractState.status == 3 ? @tr("Checking…")
+        text: ContractState.view == 0 ? @tr("Docs shows the applied contract. This draft is not applied yet.")
+            : ContractState.status == 3 ? @tr("Checking…")
             : ContractState.status == 1 ? @tr("The draft does not parse.")
+            : ContractState.apply-blocked && ContractState.draft ? @tr("Apply is unavailable: the contract is not a supported OpenAPI 3.0 or 3.1 document.")
             : ContractState.errors == 1 ? @tr("1 error")
             : ContractState.errors > 1 ? @tr("{} errors", ContractState.errors)
             : ContractState.warnings == 1 ? @tr("1 warning")
             : ContractState.warnings > 1 ? @tr("{} warnings", ContractState.warnings)
-            : ContractState.draft ? @tr("The draft is valid and not applied yet.") : @tr("No unapplied changes.");
-        color: ContractState.status == 1 || ContractState.errors > 0 ? Family.danger
-            : ContractState.warnings > 0 ? Family.warning : Family.muted;
+            : ContractState.draft ? @tr("Draft not applied yet.") : @tr("No unapplied changes.");
+        color: ContractState.view == 0 ? Family.warning
+            : ContractState.status == 1 || ContractState.errors > 0 ? Family.danger
+            : ContractState.warnings > 0 || (ContractState.apply-blocked && ContractState.draft) ? Family.warning : Family.muted;
         wrap: word-wrap;
         horizontal-stretch: 1;
         vertical-alignment: center;
@@ -231,8 +247,8 @@ component DraftBar inherits HorizontalLayout {
         enabled: ContractState.status != 3 && !ContractState.apply-blocked;
         clicked => { root.try-draft(); }
     }
-    Button { text: @tr("Discard draft"); enabled: ContractState.draft || (ContractState.view == 2 && ContractState.source-rejected); clicked => { ContractState.discard(); } }
-    Button {
+    if root.can-edit: Button { text: @tr("Discard draft"); clicked => { ContractState.discard(); } }
+    if root.can-edit: Button {
         text: @tr("Apply");
         primary: true;
         enabled: ContractState.draft && ContractState.status != 1 && ContractState.status != 3 && !ContractState.apply-blocked
@@ -353,6 +369,7 @@ component EndpointFields inherits ScrollView {
                 Button { text: @tr("Set route"); clicked => { ContractState.rename-endpoint(route.text, false); } }
             }
             Text { text: @tr("Changing the route moves all methods on that path."); color: Family.muted; wrap: word-wrap; }
+            Text { text: @tr("Edit a section"); font-weight: Family.section-weight; }
             FlexboxLayout {
                 spacing: 6px;
                 Button { text: @tr("Parameters"); clicked => { ContractState.endpoint-section("parameters"); } }
@@ -462,7 +479,7 @@ component EndpointFields inherits ScrollView {
         if ContractState.endpoint-kind == 1 || ContractState.endpoint-kind == 3
             || ContractState.endpoint-kind == 4 || ContractState.endpoint-kind == 5: HorizontalLayout {
             alignment: start;
-            GhostButton { text: @tr("Remove from draft"); clicked => { ContractState.remove-node(); } }
+            DangerButton { text: @tr("Remove from draft"); clicked => { ContractState.remove-node(); } }
         }
     }
 }
@@ -482,7 +499,7 @@ component FragmentEditor inherits VerticalLayout {
         alignment: start;
         spacing: 8px;
         Button { text: @tr("Save field"); clicked => { ContractState.save-fragment(fragment.text); } }
-        GhostButton { text: @tr("Remove from draft"); clicked => { ContractState.remove-node(); } }
+        DangerButton { text: @tr("Remove from draft"); clicked => { ContractState.remove-node(); } }
     }
 }
 
@@ -502,17 +519,16 @@ component Design inherits VerticalLayout {
         Section { title: @tr("Security"); target: "/security"; active: ContractState.active-section == 5; }
         Section { title: @tr("Document"); target: ""; active: ContractState.active-section == 6; }
     }
-    if ContractState.status != 1 && ContractState.endpoint-list.length > 0: HorizontalLayout {
-        spacing: 8px;
-        ComboBox {
-            horizontal-stretch: 1;
-            min-width: 0px;
-            model: ContractState.endpoint-list;
-            current-index: ContractState.endpoint-index;
-            selected(value) => { ContractState.pick-endpoint(self.current-index); }
-        }
-        if ContractState.endpoint-kind > 0 && ContractState.endpoint-kind != 6: GhostButton {
-            text: root.all-fields ? @tr("Endpoint fields") : @tr("All fields");
+    // With an operation picked in the sidebar the list only repeats it; it stays for browsing from the project.
+    if ContractState.status != 1 && ContractState.endpoint-list.length > 0 && ContractState.operation-pointer == "": ComboBox {
+        model: ContractState.endpoint-list;
+        current-index: ContractState.endpoint-index;
+        selected(value) => { ContractState.pick-endpoint(self.current-index); }
+    }
+    if ContractState.status != 1 && ContractState.endpoint-kind > 0 && ContractState.endpoint-kind != 6: HorizontalLayout {
+        alignment: end;
+        GhostButton {
+            text: root.all-fields ? @tr("Back to the form") : @tr("Edit every field");
             clicked => { root.all-fields = !root.all-fields; }
         }
     }
@@ -589,7 +605,13 @@ component Design inherits VerticalLayout {
     if ContractState.status != 1 && !ContractState.missing && (root.all-fields || ContractState.endpoint-kind == 0) && !ContractState.scalar: VerticalLayout {
         vertical-stretch: 1;
         spacing: 8px;
-        if ContractState.rows.length == 0: Text { text: @tr("Nothing here yet."); color: Family.muted; }
+        if ContractState.rows.length == 0: Text {
+            text: ContractState.pointer == "/paths"
+                ? @tr("No paths yet. Pick a method, type a route such as /employees/{{id}} and choose Add endpoint.")
+                : @tr("Nothing here yet.");
+            color: Family.muted;
+            wrap: word-wrap;
+        }
         ListView {
             vertical-stretch: 1;
             for row in ContractState.rows: FieldLine { field: row; }
@@ -759,7 +781,7 @@ export component ContractView inherits VerticalLayout {
     in-out property <float> findings-height: 150;
     spacing: 8px;
     callback try-draft();
-    DraftBar { try-draft => { root.try-draft(); } }
+    if ContractState.draft-bar-shown: DraftBar { try-draft => { root.try-draft(); } }
     if ContractState.operation-missing && ContractState.status != 1 && ContractState.view != 2: Text {
         text: @tr("This operation could not be matched in the draft.");
         color: Family.warning;

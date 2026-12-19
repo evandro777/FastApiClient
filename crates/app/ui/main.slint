@@ -3,7 +3,7 @@ import { MarkdownContent, ViewBlock } from "@fast-markdown/mdview.slint";
 import { AlertIcon, CloseButton, DangerButton, FilterBar, GhostButton, IconButton, LabeledIconButton, NeutralBadge, SearchBox,StepButton, TabBar, TabItem } from "controls.slint";
 import { CodeEdit, CodeEditing } from "code-edit.slint";
 import { EnvEditor } from "env-editor.slint";
-import { ContractState, ContractView, Diagnostic, DiagnosticGroup, EndpointLink, FieldRow } from "contract.slint";
+import { ContractState, ContractView, DraftBar, Diagnostic, DiagnosticGroup, EndpointLink, FieldRow } from "contract.slint";
 import { StepDialog, StepState } from "step.slint";
 export { ContractState, Diagnostic, DiagnosticGroup, FieldRow, EndpointLink, StepState }
 import { KeyValueRow, KeyValueTable } from "kv-table.slint";
@@ -1074,6 +1074,8 @@ export component Main inherits Window {
                 spacing: 6px;
                 Text {
                     text: @tr("{} · {}", root.openapi-api-title, root.openapi-api-version);
+                    // The full title, since a long one is cut.
+                    accessible-label: self.text;
                     font-size: Family.title;
                     font-weight: Family.section-weight;
                     overflow: elide;
@@ -1081,8 +1083,9 @@ export component Main inherits Window {
                     horizontal-stretch: 1;
                     vertical-alignment: center;
                 }
-                Button { text: @tr("Preview docs"); clicked => { root.preview-docs(); } }
-                Button {
+                // Docs actions belong to the docs page, not to Design, Source or Problems.
+                if ContractState.view == 0: Button { text: @tr("Preview docs"); clicked => { root.preview-docs(); } }
+                if ContractState.view == 0: Button {
                     text: @tr("Export docs");
                     clicked => { root.transfer-prepare(0); root.transfer-format = 1; root.transfer-open = true; }
                 }
@@ -1119,8 +1122,13 @@ export component Main inherits Window {
                     route: ContractState.view == 2 && ContractState.source-route != "" ? ContractState.source-route
                         : ContractState.operation-method != "" ? ContractState.operation-route : root.operation-path;
                 }
+                if ContractState.view == 2 && ContractState.source-mode == 1: Text {
+                    text: @tr("Showing this path only");
+                    color: Family.muted;
+                    vertical-alignment: center;
+                }
                 if ContractState.view == 2 && ContractState.source-mode != 0: Button {
-                    text: @tr("Contract root");
+                    text: @tr("Whole contract");
                     clicked => { ContractState.source-root(); }
                 }
             }
@@ -1136,7 +1144,7 @@ export component Main inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     OperationRoute { method: ContractState.operation-method; route: ContractState.operation-route; }
-                    Button { text: @tr("Edit operation"); clicked => { ContractState.edit-operation(); } }
+                    Button { text: @tr("Edit in Design"); clicked => { ContractState.edit-operation(); } }
                 }
                 Text {
                     text: @tr("Apply the draft to view docs for this operation.");
@@ -1151,15 +1159,10 @@ export component Main inherits Window {
                 HorizontalLayout {
                     spacing: 8px;
                     OperationRoute { method: root.operation-method; route: root.operation-path; }
-                    Button { text: @tr("Edit operation"); clicked => { ContractState.edit-operation(); } }
                     Button { text: @tr("New case"); primary: !root.operation-has-case; clicked => { root.new-case(); } }
                     if root.operation-has-case: Button { text: @tr("Try"); primary: true; clicked => { root.try-endpoint(); } }
                 }
-                if ContractState.draft: Text {
-                    text: @tr("Docs shows the applied contract. Apply the draft to update these docs.");
-                    color: Family.warning;
-                    wrap: word-wrap;
-                }
+                if ContractState.draft: DraftBar { }
                 docs-scroll := ScrollView {
                     width: parent.width;
                     vertical-stretch: 1;
@@ -1722,10 +1725,13 @@ export component Main inherits Window {
                 panes := Rectangle {
                     min-height: root.selected-kind == 2 ? self.request-min + self.response-min + 8px : self.request-min;
                     property <length> request-min: max(140px, request-content.min-height);
-                    property <length> response-min: max(180px, response-content.min-height);
+                    // Before the first Send the response pane has nothing to show: give the request form the room.
+                    property <bool> idle: root.selected-kind == 2 && !root.has-response && root.error-kind < 0 && !root.sending && root.request-log == "";
+                    property <length> response-min: self.idle ? 40px : max(180px, response-content.min-height);
                     property <length> available: self.height - 8px;
                     property <length> request-height: root.selected-kind == 2
-                        ? clamp(self.available * root.request-split, self.request-min, self.available - self.response-min)
+                        ? self.idle ? max(self.request-min, self.available - self.response-min)
+                        : clamp(self.available * root.request-split, self.request-min, self.available - self.response-min)
                         : self.height;
                     request-content := VerticalLayout {
                         y: 0px;
@@ -1882,7 +1888,7 @@ export component Main inherits Window {
                         }
                     }
 
-                    if root.selected-kind == 2: Divider {
+                    if root.selected-kind == 2 && !panes.idle: Divider {
                         y: panes.request-height;
                         height: 8px;
                         label: @tr("Resize request and response");
