@@ -39,25 +39,30 @@ pub fn contract(ui: &Main, page: &str, mode: u8) {
         "problems" => state.invoke_open(3),
         "draft-try" => {
             state.invoke_open(2);
-            state.invoke_edited(state.get_text().replace("Pet Store", "Pet Shop").into());
+            edit_path_fixture(&state);
             state.invoke_open(1);
             ui.invoke_try_draft();
         }
         "authorize" => ui.set_authorize_prompt(true),
         "source" => state.invoke_open(2),
-        "source-clean" => {
+        "source-find" => {
             state.invoke_open(2);
+            state.set_source_find_query("e".into());
+            state.set_source_find_open(true);
+        }
+        "source-clean" => {
+            state.invoke_source_root();
             state.invoke_edited(
                 r#"{"openapi":"3.1.0","info":{"title":"Clean API","version":"1","contact":{"name":"API team","url":"https://example.test"}},"paths":{"/ping":{"get":{"operationId":"ping","description":"Ping the service.","responses":{"200":{"description":"OK"}}}}}}"#
                     .into(),
             );
         }
         "source-syntax" => {
-            state.invoke_open(2);
+            state.invoke_source_root();
             state.invoke_edited("{\n  \"openapi\": \"3.1.0\",\n  \"info\": {,\n}".into());
         }
         "source-errors" => {
-            state.invoke_open(2);
+            state.invoke_source_root();
             let broken = [
                 "{\"openapi\": \"3.1.0\"}",
                 "{\"openapi\": \"3.1.0\", \"info\": {}, \"paths\": {}}",
@@ -67,7 +72,7 @@ pub fn contract(ui: &Main, page: &str, mode: u8) {
         }
         // A draft without the operation that has a case: Apply asks what to do with the case.
         "reconcile" => {
-            state.invoke_open(2);
+            state.invoke_source_root();
             state.invoke_edited(
                 "{\"openapi\": \"3.1.0\", \"info\": {\"title\": \"Pet Store\", \"version\": \"3\"}, \"paths\": {}}"
                     .into(),
@@ -76,10 +81,16 @@ pub fn contract(ui: &Main, page: &str, mode: u8) {
         }
         _ => {
             state.invoke_open(2);
-            state.invoke_edited(state.get_text().replace("Pet Store", "Pet Shop").into());
+            edit_path_fixture(&state);
             state.invoke_open(0);
         }
     }
+}
+
+fn edit_path_fixture(state: &crate::ContractState) {
+    let mut path: serde_json::Value = serde_json::from_str(&state.get_source_text()).expect("fixture path source");
+    path["x-fixture-draft"] = true.into();
+    state.invoke_edited(serde_json::to_string_pretty(&path).unwrap().into());
 }
 
 pub fn prompt(ui: &Main) {
@@ -250,6 +261,7 @@ pub fn workspace(mode: usize) -> Workspace {
     let contract_page = [
         "design",
         "source",
+        "source-find",
         "source-clean",
         "source-syntax",
         "source-errors",
@@ -346,6 +358,9 @@ pub fn workspace(mode: usize) -> Workspace {
                     }}
                 });
             }
+        }
+        if page == "problems" && mode == 1 {
+            document["paths"]["/pets/{petId}"]["get"]["operationId"] = "getPet".into();
         }
         project.openapi = Some(document.clone());
         project.openapi_source = serde_json::to_string_pretty(&document).unwrap();
@@ -464,8 +479,17 @@ pub fn workspace(mode: usize) -> Workspace {
             });
         } else if page == "openapi-project" {
             ws.select_project(0);
-        } else if matches!(page.as_str(), "openapi-docs" | "docs-draft" | "draft-try" | "authorize") || mode == 0 {
-            ws.select_operation(0, 0);
+        } else if matches!(
+            page.as_str(),
+            "openapi-docs" | "docs-draft" | "draft-try" | "authorize" | "source" | "source-find" | "problems"
+        ) || (page == "design" && mode == 2)
+            || mode == 0
+        {
+            let index = openapi::operations(project.openapi.as_ref().unwrap())
+                .iter()
+                .position(|operation| operation.pointer == "/paths/~1pets~1{petId}/get")
+                .unwrap();
+            ws.select_operation(0, index);
         } else {
             ws.select(Sel {
                 project: 0,

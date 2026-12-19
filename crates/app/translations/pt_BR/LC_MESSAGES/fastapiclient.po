@@ -48,6 +48,42 @@ msgid "Problems"
 msgstr "Problemas"
 
 msgctxt "Main"
+msgid "Edit operation"
+msgstr "Editar operação"
+
+msgctxt "Main"
+msgid "Apply the draft to view docs for this operation."
+msgstr "Aplique o rascunho para ver a documentação desta operação."
+
+msgctxt "ContractView"
+msgid "This operation could not be matched in the draft."
+msgstr "Não foi possível identificar esta operação no rascunho."
+
+msgctxt "Main"
+msgid "Contract root"
+msgstr "Raiz do contrato"
+
+msgctxt "ContractView"
+msgid "Open the contract root to edit this path in the full source."
+msgstr "Abra a raiz do contrato para editar este caminho no código-fonte completo."
+
+msgctxt "ContractView"
+msgid "This edit was not saved because it would change content outside the path. Edit the full source from the contract root."
+msgstr "Esta edição não foi salva porque alteraria conteúdo fora do caminho. Edite o código-fonte completo na raiz do contrato."
+
+msgctxt "ContractView"
+msgid "This operation"
+msgstr "Esta operação"
+
+msgctxt "ContractView"
+msgid "All contract problems"
+msgstr "Todos os problemas do contrato"
+
+msgctxt "ContractSplit"
+msgid "No problems found for this operation."
+msgstr "Nenhum problema encontrado nesta operação."
+
+msgctxt "Main"
 msgid "Overview"
 msgstr "Visão geral"
 
@@ -471,6 +507,22 @@ msgctxt "ContractSplit"
 msgid "Resize validation findings"
 msgstr "Redimensionar painel de ocorrências"
 
+msgctxt "ContractSplit"
+msgid "Find in source"
+msgstr "Localizar no código-fonte"
+
+msgctxt "ContractSplit"
+msgid "Previous match"
+msgstr "Ocorrência anterior"
+
+msgctxt "ContractSplit"
+msgid "Next match"
+msgstr "Próxima ocorrência"
+
+msgctxt "ContractSplit"
+msgid "Close search"
+msgstr "Fechar a busca"
+
 msgctxt "DiagnosticGroupView"
 msgid "Warnings"
 msgstr "Avisos"
@@ -768,8 +820,8 @@ msgid "Try"
 msgstr "Testar"
 
 msgctxt "Main"
-msgid "These docs show the applied contract. There is an unapplied draft in Source."
-msgstr "Esta documentação mostra o contrato aplicado. Há um rascunho não aplicado em Fonte."
+msgid "Docs shows the applied contract. Apply the draft to update these docs."
+msgstr "A documentação mostra o contrato aplicado. Aplique o rascunho para atualizá-la."
 
 msgctxt "Main"
 msgid "These operations are no longer in the contract. Their cases (count in brackets) will be kept as unbound requests:\n{}"

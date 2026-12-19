@@ -14,6 +14,10 @@ export global CodeEditing {
     callback format(int, int);
     // slot, anchor and caret as byte offsets of the loaded text
     callback select(int, int, int);
+    callback selection(int) -> string;
+    // slot, needle, forward, stay on a match already selected; "2/5", or "" for no needle, which ends the search
+    callback find(int, string, bool, bool) -> string;
+    callback focus(int);
     callback copy-all(int);
     // What the person made of a slot's text: `edits[slot]` counts, `edited-texts[slot]` holds it.
     in property <[int]> edits;

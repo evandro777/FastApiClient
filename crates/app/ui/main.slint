@@ -447,7 +447,34 @@ component DocMd inherits MarkdownContent {
     Rectangle { width: 0px; height: 0px; copier := TextInput { visible: false; width: 10px; height: 10px; read-only: true; } }
 }
 
-// The three modes of a contract project. Segmented, so they do not look like the page tabs below them.
+component OperationRoute inherits Rectangle {
+    in property <string> method;
+    in property <string> route;
+    horizontal-stretch: 1;
+    min-width: 0px;
+    height: Family.control-height;
+    border-radius: Family.control-radius;
+    background: Palette.alternate-background;
+    HorizontalLayout {
+        padding-left: 5px;
+        padding-right: 2px;
+        spacing: 8px;
+        if root.method != "": VerticalLayout { alignment: center; TonePill { text: root.method; tone: Family.method-color(root.method); } }
+        TextInput {
+            text: root.route;
+            read-only: true;
+            font-family: CodeEditing.monospace-family;
+            color: Palette.foreground;
+            selection-background-color: Palette.selection-background;
+            selection-foreground-color: Palette.selection-foreground;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            vertical-alignment: center;
+        }
+        CopyButton { value: root.route; }
+    }
+}
+
 component ContractModes inherits HorizontalLayout {
     in property <int> selected-kind;
     property <int> view: ContractState.view;
@@ -456,16 +483,16 @@ component ContractModes inherits HorizontalLayout {
     alignment: start;
     bar := FilterBar {
         labels: [
-            root.selected-kind == 3 ? @tr("Main" => "Docs") : root.selected-kind == 2 ? @tr("Main" => "Try")
+            root.selected-kind == 3 || ContractState.draft-only-operation != "" ? @tr("Main" => "Docs") : root.selected-kind == 2 ? @tr("Main" => "Try")
                 : root.selected-kind == 0 ? @tr("Main" => "Overview") : @tr("Main" => "Settings"),
             @tr("Main" => "Design"),
             ContractState.draft ? @tr("Main" => "Source (draft)") : @tr("Main" => "Source"),
             @tr("Main" => "Problems"),
         ];
         // The count is a chip, red while there are errors, amber for warnings only, blue for notes.
-        counts: [0, 0, 0, ContractState.status != 3 ? ContractState.errors + ContractState.warnings + ContractState.infos : 0];
+        counts: [0, 0, 0, ContractState.problem-count];
         count-tones: [Family.muted, Family.muted, Family.muted,
-            ContractState.errors > 0 ? Family.danger : ContractState.warnings > 0 ? Family.warning : Family.info];
+            ContractState.problem-errors > 0 ? Family.danger : ContractState.problem-warnings > 0 ? Family.warning : Family.info];
         selected: ContractState.view;
         picked => { ContractState.open(self.selected); }
     }
@@ -994,6 +1021,12 @@ export component Main inherits Window {
                     root.leave-draft();
                     return accept;
                 }
+                if (event.text == "f" || event.text == "F") && event.modifiers.control
+                    && root.selected-kind >= 0 && ContractState.view == 2 {
+                    ContractState.source-find-open = true;
+                    ContractState.source-find-focus += 1;
+                    return accept;
+                }
                 // Ctrl+F finds in the response panel, when it is showing.
                 if event.text == "f" && event.modifiers.control && root.selected-kind == 2 && !root.sending
                     && root.request-log != "" {
@@ -1062,7 +1095,7 @@ export component Main inherits Window {
                     clicked => { root.endpoint-docs(); }
                 }
             }
-            if root.testing-draft || (ContractState.view == 2 && root.operation-method != ""): HorizontalLayout {
+            if root.testing-draft: HorizontalLayout {
                 spacing: 8px;
                 VerticalLayout { alignment: center; TonePill { text: root.operation-method; tone: Family.method-color(root.operation-method); } }
                 Text {
@@ -1076,49 +1109,55 @@ export component Main inherits Window {
                 if root.testing-draft: Text { text: @tr("Testing draft"); color: Family.warning; vertical-alignment: center; }
                 if root.testing-draft: Button { text: @tr("Back to Design"); clicked => { root.leave-draft(); } }
             }
+            if !root.testing-draft && ContractState.view != 0
+                && (ContractState.operation-method != "" || root.operation-method != ""
+                    || (ContractState.view == 2 && ContractState.source-mode != 0)): HorizontalLayout {
+                spacing: 8px;
+                if ContractState.operation-method != "" || root.operation-method != "" || ContractState.source-route != "": OperationRoute {
+                    method: ContractState.view == 2 ? "" : ContractState.operation-method != "" ? ContractState.operation-method : root.operation-method;
+                    route: ContractState.view == 2 && ContractState.source-route != "" ? ContractState.source-route
+                        : ContractState.operation-method != "" ? ContractState.operation-route : root.operation-path;
+                }
+                if ContractState.view == 2 && ContractState.source-mode != 0: Button {
+                    text: @tr("Contract root");
+                    clicked => { ContractState.source-root(); }
+                }
+            }
             if root.selected-kind >= 0 && ContractState.view != 0: ContractView {
                 vertical-stretch: 1;
                 findings-height <=> root.source-findings-height;
                 try-draft => { root.try-draft(); }
             }
-            if root.selected-kind == 3 && ContractState.view == 0: VerticalLayout {
+            if !root.testing-draft && ContractState.view == 0 && ContractState.draft-only-operation != "": VerticalLayout {
                 vertical-stretch: 1;
+                alignment: start;
                 spacing: 8px;
-                if ContractState.draft: Text {
-                    text: @tr("These docs show the applied contract. There is an unapplied draft in Source.");
-                    color: Family.warning;
+                HorizontalLayout {
+                    spacing: 8px;
+                    OperationRoute { method: ContractState.operation-method; route: ContractState.operation-route; }
+                    Button { text: @tr("Edit operation"); clicked => { ContractState.edit-operation(); } }
+                }
+                Text {
+                    text: @tr("Apply the draft to view docs for this operation.");
+                    color: Family.muted;
                     wrap: word-wrap;
                 }
+            }
+            if root.selected-kind == 3 && ContractState.view == 0 && ContractState.draft-only-operation == "": VerticalLayout {
+                vertical-stretch: 1;
+                spacing: 8px;
                 // One bar for the endpoint: method, route and a copy button; the actions sit beside it.
                 HorizontalLayout {
                     spacing: 8px;
-                    Rectangle {
-                        horizontal-stretch: 1;
-                        min-width: 0px;
-                        height: Family.control-height;
-                        border-radius: Family.control-radius;
-                        background: Palette.alternate-background;
-                        HorizontalLayout {
-                            padding-left: 5px;
-                            padding-right: 2px;
-                            spacing: 8px;
-                            VerticalLayout { alignment: center; TonePill { text: root.operation-method; tone: Family.method-color(root.operation-method); } }
-                            TextInput {
-                                text: root.operation-path;
-                                read-only: true;
-                                font-family: CodeEditing.monospace-family;
-                                color: Palette.foreground;
-                                selection-background-color: Palette.selection-background;
-                                selection-foreground-color: Palette.selection-foreground;
-                                horizontal-stretch: 1;
-                                min-width: 0px;
-                                vertical-alignment: center;
-                            }
-                            CopyButton { value: root.operation-path; }
-                        }
-                    }
+                    OperationRoute { method: root.operation-method; route: root.operation-path; }
+                    Button { text: @tr("Edit operation"); clicked => { ContractState.edit-operation(); } }
                     Button { text: @tr("New case"); primary: !root.operation-has-case; clicked => { root.new-case(); } }
                     if root.operation-has-case: Button { text: @tr("Try"); primary: true; clicked => { root.try-endpoint(); } }
+                }
+                if ContractState.draft: Text {
+                    text: @tr("Docs shows the applied contract. Apply the draft to update these docs.");
+                    color: Family.warning;
+                    wrap: word-wrap;
                 }
                 docs-scroll := ScrollView {
                     width: parent.width;
@@ -1530,7 +1569,8 @@ export component Main inherits Window {
                 }
             }
 
-            if root.selected-kind >= 0 && root.selected-kind != 3 && ContractState.view == 0: VerticalLayout {
+            if root.selected-kind >= 0 && root.selected-kind != 3 && ContractState.view == 0
+                && (root.testing-draft || ContractState.draft-only-operation == ""): VerticalLayout {
                 vertical-stretch: 1;
                 spacing: 8px;
 

@@ -146,7 +146,31 @@ pub fn wire(ui: &Main) -> Rc<Host> {
             h.select(slot, at(anchor)..at(caret));
         });
     });
+    let h = host.clone();
+    global.on_find(move |slot, needle, forward, stay| {
+        let (index, total) = h.find(slot.max(0) as usize, &needle, forward, stay);
+        if needle.is_empty() {
+            SharedString::new()
+        } else {
+            format!("{index}/{total}").into()
+        }
+    });
+    let h = host.clone();
+    global.on_focus(move |slot| h.focus(slot.max(0) as usize));
     let (h, l) = (host.clone(), loaded);
+    let selection_host = host.clone();
+    global.on_selection(move |slot| {
+        let range = selection_host.selection(slot.max(0) as usize);
+        let text = range.map_or_else(String::new, |r| {
+            selection_host.text(slot.max(0) as usize)[r].to_string()
+        });
+        // It pre-fills a one-line find box, so several lines are no needle.
+        if text.contains('\n') {
+            SharedString::new()
+        } else {
+            text.into()
+        }
+    });
     global.on_copy_all(move |slot| {
         let slot = slot.max(0) as usize;
         let Some(text) = l.borrow().get(slot).cloned() else {

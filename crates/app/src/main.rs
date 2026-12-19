@@ -40,6 +40,7 @@ mod openapi_docs_view;
 mod openapi_session;
 mod payload;
 mod sending;
+mod source_scope;
 mod step_view;
 mod transfer;
 mod validation;
@@ -306,8 +307,8 @@ fn main() {
         }
         Ok("prompt") if fixture_run => fixtures::prompt(&ui),
         Ok(
-            p @ ("design" | "source" | "source-clean" | "source-syntax" | "source-errors" | "reconcile" | "docs-draft"
-            | "attach" | "promote" | "delete-operation" | "problems" | "draft-try" | "authorize"),
+            p @ ("design" | "source" | "source-find" | "source-clean" | "source-syntax" | "source-errors" | "reconcile"
+            | "docs-draft" | "attach" | "promote" | "delete-operation" | "problems" | "draft-try" | "authorize"),
         ) if fixture_run => {
             fixtures::contract(&ui, p, fixture_mode.unwrap_or(1) as u8);
         }
@@ -715,6 +716,26 @@ fn open_row(ws: &mut Workspace, sel: Sel, operation: Option<usize>) -> bool {
     match operation {
         Some(index) => ws.select_operation(sel.project, index),
         None => ws.select(sel),
+    }
+}
+
+fn select_tree_row(ui: &Main, c: &Ctx, sel: Sel, operation: Option<usize>) {
+    let state = ui.global::<ContractState>();
+    let keep_tab = {
+        let app = c.app.borrow();
+        !ui.get_testing_draft()
+            && operation.is_some()
+            && app.ws.sel.is_some_and(|current| current.project == sel.project)
+    };
+    if !keep_tab {
+        state.set_view(0);
+    }
+    flush(ui, c);
+    if open_row(&mut c.app.borrow_mut().ws, sel, operation) {
+        if state.get_view() != 0 {
+            contract_view::focus_selection(ui, c);
+        }
+        refresh(ui, c, true);
     }
 }
 
@@ -1328,8 +1349,6 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                 request: usize::try_from(request).ok(),
             };
             let operation = usize::try_from(operation).ok();
-            // Picking a row leaves Design or Source, also for the row already open.
-            ui.global::<ContractState>().set_view(0);
             {
                 let app = c.app.borrow();
                 if !ui.get_testing_draft()
@@ -1337,14 +1356,16 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                     && app.ws.operation().is_none()
                     && app.ws.sel == Some(sel)
                 {
+                    let state = ui.global::<ContractState>();
+                    if !state.get_draft_only_operation().is_empty() {
+                        contract_view::focus_selection(&ui, &c);
+                    }
+                    state.set_jump_offset(-1);
+                    state.set_view(0);
                     return;
                 }
             }
-            flush(&ui, &c);
-            let opened = open_row(&mut c.app.borrow_mut().ws, sel, operation);
-            if opened {
-                refresh(&ui, &c, true);
-            }
+            select_tree_row(&ui, &c, sel, operation);
         }
     });
     ui.on_new_case({
@@ -1423,12 +1444,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                 at.and_then(|i| tree.get(i)).map(|t| (t.sel, t.operation))
             };
             let Some((sel, operation)) = target else { return };
-            ui.global::<ContractState>().set_view(0);
-            flush(&ui, &c);
-            let opened = open_row(&mut c.app.borrow_mut().ws, sel, operation);
-            if opened {
-                refresh(&ui, &c, true);
-            }
+            select_tree_row(&ui, &c, sel, operation);
         }
     });
     ui.on_project_activated({

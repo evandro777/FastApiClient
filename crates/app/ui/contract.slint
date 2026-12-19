@@ -1,7 +1,7 @@
 // Design and Source: two views of one contract draft.
 import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
 import { CodeEdit, CodeEditing } from "code-edit.slint";
-import { GhostButton, TabItem } from "controls.slint";
+import { CloseButton, GhostButton, SearchBox, StepButton, TabItem } from "controls.slint";
 import { Divider } from "divider.slint";
 import { Family } from "family.slint";
 
@@ -13,6 +13,9 @@ export struct BreadcrumbItem { label: string, pointer: string }
 export struct EndpointLink { title: string, detail: string, pointer: string }
 
 export global ContractState {
+    in-out property <string> source-find-query;
+    in-out property <bool> source-find-open;
+    in-out property <int> source-find-focus: 0;
     in-out property <int> view: 0; // 0 the selection's own page, 1 Design, 2 Source, 3 Problems
     in property <string> check-owner;
     in property <bool> draft;
@@ -26,7 +29,25 @@ export global ContractState {
     in property <string> diagnostics;
     in property <bool> diagnostics-truncated;
     in property <[DiagnosticGroup]> diagnostic-groups;
+    in property <[DiagnosticGroup]> operation-groups;
+    in property <int> operation-errors;
+    in property <int> operation-warnings;
+    in property <int> operation-infos;
+    in property <bool> operation-truncated;
+    in property <bool> operation-checking;
+    in property <bool> operation-scope-available;
+    in-out property <bool> all-problems;
+    out property <bool> scoped-problems: self.operation-scope-available && !self.apply-blocked && !self.all-problems;
+    out property <int> problem-errors: self.scoped-problems ? self.operation-errors : self.status == 1 ? 1 : self.errors;
+    out property <int> problem-warnings: self.scoped-problems ? self.operation-warnings : self.warnings;
+    out property <int> problem-infos: self.scoped-problems ? self.operation-infos : self.infos;
+    out property <int> problem-count: self.status == 3 || (self.scoped-problems && self.operation-checking)
+        ? 0 : self.problem-errors + self.problem-warnings + self.problem-infos;
     in-out property <int> jump-offset: -1;
+    in-out property <string> source-text;
+    in property <int> source-mode; // 0 contract root, 1 path item, 2 path item unavailable
+    in property <string> source-route;
+    in property <bool> source-rejected;
     // The open node of the Design view, as a JSON pointer.
     in property <string> pointer;
     in property <[BreadcrumbItem]> breadcrumbs;
@@ -40,6 +61,10 @@ export global ContractState {
     // 0 none, 1 the name is empty or taken, 2 the value is not a number
     in-out property <int> edit-error: 0;
     in property <string> operation-pointer; // of the selected operation in the draft; "" for none
+    in property <string> draft-only-operation;
+    in property <string> operation-method;
+    in property <string> operation-route;
+    in property <bool> operation-missing;
     in property <[string]> endpoint-list;
     in property <int> endpoint-index: -1;
     in property <string> endpoint-method;
@@ -56,6 +81,9 @@ export global ContractState {
     in property <string> fragment;
     out property <[string]> methods: ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS", "TRACE"];
     callback open(int);
+    callback source-root();
+    callback edit-operation();
+    callback refresh-operation();
     callback edited(string);
     callback apply(bool);
     callback discard();
@@ -130,14 +158,16 @@ component DiagnosticLine inherits VerticalLayout {
 
 component DiagnosticGroupView inherits VerticalLayout {
     in property <DiagnosticGroup> group;
+    in property <int> errors;
+    in property <int> warnings;
     spacing: 5px;
     if root.group.warning-start: HorizontalLayout {
         height: 24px;
         spacing: 8px;
         Rectangle { height: 1px; horizontal-stretch: 1; background: Family.hairline; }
         Text { text: @tr("Warnings"); color: Family.warning; vertical-alignment: center; }
-        if ContractState.errors > 0: Text {
-            text: ContractState.warnings == 1 ? @tr("1 warning") : @tr("{} warnings", ContractState.warnings);
+        if root.errors > 0: Text {
+            text: root.warnings == 1 ? @tr("1 warning") : @tr("{} warnings", root.warnings);
             color: Family.warning;
             vertical-alignment: center;
         }
@@ -172,9 +202,12 @@ component DiagnosticGroupView inherits VerticalLayout {
 
 component DraftBar inherits HorizontalLayout {
     callback try-draft();
+    private property <bool> show-counts: ContractState.view == 3 && !ContractState.scoped-problems;
+    private property <bool> show-summary: root.show-counts || ContractState.status == 1 || ContractState.status == 3;
     height: 32px;
     spacing: 8px;
-    Text {
+    if !root.show-summary: Rectangle { horizontal-stretch: 1; }
+    if root.show-summary: Text {
         text: ContractState.status == 3 ? @tr("Checking…")
             : ContractState.status == 1 ? @tr("The draft does not parse.")
             : ContractState.errors == 1 ? @tr("1 error")
@@ -188,7 +221,7 @@ component DraftBar inherits HorizontalLayout {
         horizontal-stretch: 1;
         vertical-alignment: center;
     }
-    if ContractState.infos > 0: Text {
+    if root.show-counts && ContractState.infos > 0: Text {
         text: ContractState.infos == 1 ? @tr("1 info") : @tr("{} info", ContractState.infos);
         color: Family.muted;
         vertical-alignment: center;
@@ -198,34 +231,40 @@ component DraftBar inherits HorizontalLayout {
         enabled: ContractState.status != 3 && !ContractState.apply-blocked;
         clicked => { root.try-draft(); }
     }
-    Button { text: @tr("Discard draft"); enabled: ContractState.draft; clicked => { ContractState.discard(); } }
+    Button { text: @tr("Discard draft"); enabled: ContractState.draft || (ContractState.view == 2 && ContractState.source-rejected); clicked => { ContractState.discard(); } }
     Button {
         text: @tr("Apply");
         primary: true;
-        enabled: ContractState.draft && ContractState.status != 1 && ContractState.status != 3 && !ContractState.apply-blocked;
+        enabled: ContractState.draft && ContractState.status != 1 && ContractState.status != 3 && !ContractState.apply-blocked
+            && !(ContractState.view == 2 && ContractState.source-rejected);
         clicked => { ContractState.apply(false); }
     }
 }
 
 component DiagnosticList inherits ScrollView {
     in property <bool> fit-content;
+    in property <bool> scoped;
     in property <length> preferred-max-height: 150px;
     height: root.fit-content ? min(root.preferred-max-height, content.preferred-height) : root.preferred-max-height;
     content := VerticalLayout {
         alignment: start;
         spacing: 3px;
-        if ContractState.diagnostics != "": Text {
+        if !root.scoped && ContractState.diagnostics != "": Text {
             text: ContractState.diagnostics;
             color: Family.danger;
             wrap: word-wrap;
         }
-        if ContractState.diagnostics-truncated: Text {
+        if root.scoped ? ContractState.operation-truncated : ContractState.diagnostics-truncated: Text {
             text: @tr("Showing the first 200 findings.");
             color: Family.muted;
         }
         if ContractState.status != 3: VerticalLayout {
             spacing: 3px;
-            for group in ContractState.diagnostic-groups: DiagnosticGroupView { group: group; }
+            for group in (root.scoped ? ContractState.operation-groups : ContractState.diagnostic-groups): DiagnosticGroupView {
+                group: group;
+                errors: root.scoped ? ContractState.operation-errors : ContractState.errors;
+                warnings: root.scoped ? ContractState.operation-warnings : ContractState.warnings;
+            }
         }
     }
 }
@@ -578,35 +617,107 @@ component Design inherits VerticalLayout {
 }
 
 component ContractSplit inherits Rectangle {
+    private property <string> find-count;
+    private property <int> view: ContractState.view;
     in-out property <float> findings-height: 150;
     private property <bool> has-findings: ContractState.diagnostics != ""
         || ContractState.diagnostics-truncated || ContractState.diagnostic-groups.length > 0;
-    private property <length> divider-height: root.has-findings ? min(8px, self.height) : 0px;
-    private property <length> upper-min-height: ContractState.view == 1 ? 220px : 140px;
-    private property <length> max-findings-height: max(0px, self.height - root.divider-height - root.upper-min-height);
+    private property <bool> has-problems: ContractState.scoped-problems
+        ? ContractState.operation-groups.length > 0 : root.has-findings;
+    // Source keeps only the syntax error's location; the rest of the findings are in Problems.
+    private property <bool> show-dock: ContractState.view == 2 && ContractState.status == 1 && root.has-findings;
+    private property <length> divider-height: root.show-dock ? min(8px, self.height) : 0px;
+    private property <length> max-findings-height: max(0px, self.height - root.divider-height - 140px);
     private property <length> min-findings-height: min(64px, root.max-findings-height);
-    private property <length> findings-panel-height: root.has-findings
+    private property <length> findings-panel-height: root.show-dock
         ? clamp(root.findings-height * 1px, root.min-findings-height, root.max-findings-height) : 0px;
     private property <length> upper-height: max(0px, self.height - root.divider-height - root.findings-panel-height);
+    function search(forward: bool, stay: bool) {
+        root.find-count = CodeEditing.find(3, ContractState.source-find-query, forward, stay);
+    }
+    function end-search() {
+        ContractState.source-find-open = false;
+        CodeEditing.find(3, "", true, true);
+    }
+    // The match stays selected and the keyboard goes back to the editor.
+    function close-find() {
+        root.end-search();
+        CodeEditing.focus(3);
+    }
+    // Leaving Source ends the search, or it would move the caret on the way back from a finding.
+    changed view => { if root.view != 2 { root.end-search(); } }
     if ContractState.view == 1: Design {
         x: 0px;
         y: 0px;
         width: parent.width;
-        height: root.upper-height;
+        height: parent.height;
     }
-    if ContractState.view == 2: CodeEdit {
+    if ContractState.view == 2 && ContractState.source-mode != 2: source-editor := CodeEdit {
         x: 0px;
-        y: 0px;
+        y: ContractState.source-find-open ? 40px : 0px;
         width: parent.width;
-        height: root.upper-height;
-        text <=> ContractState.text;
+        height: root.upper-height - (ContractState.source-find-open ? 40px : 0px);
+        text <=> ContractState.source-text;
         body-kind: 1;
         syntax-kind: 0;
         slot: 3;
         jump-offset: ContractState.jump-offset;
         edited(value) => { ContractState.edited(value); }
     }
-    if ContractState.view != 3 && root.has-findings: Divider {
+    // After the editor, so a bar built together with it searches a loaded text.
+    if ContractState.view == 2 && ContractState.source-find-open: FocusScope {
+        x: 0px;
+        y: 0px;
+        width: parent.width;
+        height: 32px;
+        // Esc from a button of the bar; the box handles its own below.
+        key-pressed(event) => {
+            if event.text == Key.Escape {
+                root.close-find();
+                return accept;
+            }
+            return reject;
+        }
+        HorizontalLayout {
+            spacing: 4px;
+            // Ctrl+F while the bar is already open brings the focus back to it.
+            property <int> tick: ContractState.source-find-focus;
+            changed tick => { query.focus(); query.select-all(); }
+            query := SearchBox {
+                horizontal-stretch: 1;
+                placeholder: @tr("Find in source");
+                text <=> ContractState.source-find-query;
+                key(event) => {
+                    if event.text == Key.Escape {
+                        root.close-find();
+                        return accept;
+                    }
+                    return reject;
+                }
+                init => {
+                    if CodeEditing.selection(3) != "" { ContractState.source-find-query = CodeEditing.selection(3); }
+                    self.focus();
+                    self.select-all();
+                    root.search(true, true);
+                }
+                edited => { root.search(true, true); }
+                accepted => { root.search(true, false); }
+            }
+            if ContractState.source-find-query != "": Text {
+                vertical-alignment: center;
+                text: root.find-count;
+                color: root.find-count == "0/0" ? Family.danger : Palette.foreground;
+            }
+            StepButton { up: true; label: @tr("Previous match"); clicked => { root.search(false, false); } }
+            StepButton { up: false; label: @tr("Next match"); clicked => { root.search(true, false); } }
+            CloseButton {
+                y: (parent.height - self.height) / 2;
+                label: @tr("Close search");
+                clicked => { root.close-find(); }
+            }
+        }
+    }
+    if root.show-dock: Divider {
         x: 0px;
         y: root.upper-height;
         width: parent.width;
@@ -623,20 +734,23 @@ component ContractSplit inherits Rectangle {
         }
         reset => { root.findings-height = 150; }
     }
-    if ContractState.view != 3 && root.has-findings: DiagnosticList {
+    if root.show-dock: DiagnosticList {
         x: 0px;
         y: root.upper-height + root.divider-height;
         width: parent.width;
         preferred-max-height: root.findings-panel-height;
         fit-content: false;
     }
-    if ContractState.view == 3 && ContractState.status != 3 && root.has-findings: DiagnosticList {
+    if ContractState.view == 3 && ContractState.status != 3
+        && !(ContractState.scoped-problems && ContractState.operation-checking) && root.has-problems: DiagnosticList {
         width: parent.width;
         preferred-max-height: root.height;
         fit-content: false;
+        scoped: ContractState.scoped-problems;
     }
-    if ContractState.view == 3 && ContractState.status != 3 && !root.has-findings: Text {
-        text: @tr("No contract problems found.");
+    if ContractState.view == 3 && ContractState.status != 3
+        && !(ContractState.scoped-problems && ContractState.operation-checking) && !root.has-problems: Text {
+        text: ContractState.scoped-problems ? @tr("No problems found for this operation.") : @tr("No contract problems found.");
         color: Family.muted;
     }
 }
@@ -646,6 +760,37 @@ export component ContractView inherits VerticalLayout {
     spacing: 8px;
     callback try-draft();
     DraftBar { try-draft => { root.try-draft(); } }
+    if ContractState.operation-missing && ContractState.status != 1 && ContractState.view != 2: Text {
+        text: @tr("This operation could not be matched in the draft.");
+        color: Family.warning;
+        wrap: word-wrap;
+    }
+    if ContractState.view == 2 && ContractState.source-mode == 2: Text {
+        text: @tr("Open the contract root to edit this path in the full source.");
+        color: Family.muted;
+        wrap: word-wrap;
+    }
+    if ContractState.view == 2 && ContractState.source-rejected: Text {
+        text: @tr("This edit was not saved because it would change content outside the path. Edit the full source from the contract root.");
+        color: Family.warning;
+        wrap: word-wrap;
+    }
+    if ContractState.view == 3 && ContractState.operation-scope-available && !ContractState.apply-blocked: HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        TabItem {
+            height: 32px;
+            title: @tr("This operation");
+            active: !ContractState.all-problems;
+            clicked => { ContractState.all-problems = false; }
+        }
+        TabItem {
+            height: 32px;
+            title: @tr("All contract problems");
+            active: ContractState.all-problems;
+            clicked => { ContractState.all-problems = true; }
+        }
+    }
     ContractSplit {
         vertical-stretch: 1;
         findings-height <=> root.findings-height;

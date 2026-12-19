@@ -3,7 +3,10 @@
 use std::{
     cell::RefCell,
     collections::BTreeMap,
-    sync::atomic::{AtomicU64, Ordering},
+    sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    },
     time::Duration,
 };
 
@@ -13,19 +16,30 @@ use fastapiclient_core::{
     openapi,
 };
 use serde_json::{Value, json};
-use slint::{ComponentHandle, Model, ModelRc, VecModel};
+use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
     BreadcrumbItem, ContractState, Ctx, Diagnostic, DiagnosticGroup, FieldRow, Main, flush,
-    invalidate_project_responses, refresh, save,
+    invalidate_project_responses, refresh, save, source_scope::PathSource,
 };
 
 /// A check that finishes after a newer edit (or another project) must not publish.
 static CHECK: AtomicU64 = AtomicU64::new(0);
+type CheckedFindings = (Arc<str>, Arc<[contract::Finding]>);
+struct SourcePath {
+    owner: SharedString,
+    anchor: String,
+    path: String,
+    saved: SharedString,
+    source: PathSource,
+}
+
 thread_local! {
     static DEBOUNCE: slint::Timer = slint::Timer::default();
     /// The key being renamed while the prompt is open.
     static RENAMING: RefCell<String> = RefCell::default();
+    static FINDINGS: RefCell<Option<CheckedFindings>> = const { RefCell::new(None) };
+    static SOURCE_PATH: RefCell<Option<SourcePath>> = const { RefCell::new(None) };
 }
 
 fn with_project<T>(c: &Ctx, f: impl FnOnce(&Project) -> T) -> Option<T> {
@@ -37,24 +51,75 @@ fn with_project<T>(c: &Ctx, f: impl FnOnce(&Project) -> T) -> Option<T> {
 
 pub fn focus_selection(ui: &Main, c: &Ctx) {
     let state = ui.global::<ContractState>();
-    let (pointer, operation) = {
+    state.set_draft_only_operation("".into());
+    state.set_all_problems(false);
+    state.set_jump_offset(-1);
+    sync_operation(ui, c);
+    focus_operation(&state);
+    refresh_scoped(ui);
+}
+
+fn focus_operation(state: &ContractState) {
+    let operation = state.get_operation_pointer();
+    state.set_pointer(if !operation.is_empty() {
+        operation
+    } else if state.get_operation_missing() {
+        "/paths".into()
+    } else {
+        "/info".into()
+    });
+}
+
+fn sync_operation(ui: &Main, c: &Ctx) -> bool {
+    let state = ui.global::<ContractState>();
+    let draft_only = state.get_draft_only_operation();
+    let (operation, method, route, missing) = {
         let app = c.app.borrow();
-        let endpoint = crate::openapi_session::pointer(&app.ws);
+        let applied = crate::openapi_session::pointer(&app.ws);
         let project = app.ws.sel.and_then(|sel| app.ws.projects.get(sel.project));
-        let operation = endpoint.zip(project).map_or_else(String::new, |(pointer, project)| {
-            contract::draft_pointer(project, pointer)
-        });
-        (
-            if operation.is_empty() {
-                "/info".to_owned()
+        let mut context = (String::new(), String::new(), String::new(), false);
+        if let Some(project) = project.filter(|_| applied.is_some() || !draft_only.is_empty()) {
+            let parsed = project.openapi_draft.as_deref().map(contract::parse);
+            let document = match &parsed {
+                Some(Ok((document, _))) => Some(document),
+                Some(Err(_)) => None,
+                None => project.openapi.as_ref(),
+            };
+            let after = document.map_or_else(Vec::new, openapi::operations);
+            let before = project.openapi.as_ref().map_or_else(Vec::new, openapi::operations);
+            let operation = if draft_only.is_empty() {
+                applied
+                    .and_then(|pointer| contract::resolve_operation(&project.openapi_moves, &before, &after, pointer))
             } else {
-                operation.clone()
-            },
-            operation,
-        )
+                after.iter().find(|operation| operation.pointer == draft_only.as_str())
+            };
+            context = operation.map_or_else(
+                || {
+                    let parts = breadcrumb_items(&draft_only);
+                    let (method, route) = match parts.as_slice() {
+                        [_, (route, _), (method, _)] => (method.to_ascii_uppercase(), route.clone()),
+                        _ => (String::new(), String::new()),
+                    };
+                    (String::new(), method, route, true)
+                },
+                |operation| {
+                    (
+                        operation.pointer.clone(),
+                        operation.method.to_ascii_uppercase(),
+                        operation.path.to_owned(),
+                        false,
+                    )
+                },
+            );
+        }
+        context
     };
-    state.set_pointer(pointer.into());
+    let changed = state.get_operation_pointer() != operation.as_str();
+    state.set_operation_missing(missing);
+    state.set_operation_method(method.into());
+    state.set_operation_route(route.into());
     state.set_operation_pointer(operation.into());
+    changed
 }
 
 /// Shows the selected project's contract (or nothing for a project without one).
@@ -63,6 +128,7 @@ pub fn load(ui: &Main, c: &Ctx) {
     let Some((id, draft, text)) = with_project(c, |p| (p.id.clone(), p.openapi_draft.is_some(), contract::text(p)))
     else {
         CHECK.fetch_add(1, Ordering::SeqCst);
+        FINDINGS.with(|findings| findings.replace(None));
         state.set_view(0);
         state.set_check_owner("".into());
         state.set_draft(false);
@@ -80,6 +146,97 @@ pub fn load(ui: &Main, c: &Ctx) {
     }
     if state.get_view() == 1 {
         show_node(ui, c);
+    } else if state.get_view() == 2 {
+        load_source(ui, c);
+    }
+}
+
+fn path_item(pointer: &str) -> Option<&str> {
+    pointer.rsplit_once('/').map(|(path, _)| path)
+}
+
+fn load_source(ui: &Main, c: &Ctx) {
+    let state = ui.global::<ContractState>();
+    let full = state.get_text();
+    let owner = state.get_check_owner();
+    let draft_only = state.get_draft_only_operation();
+    let (anchor, at_root) = {
+        let app = c.app.borrow();
+        let selected = if draft_only.is_empty() {
+            crate::openapi_session::pointer(&app.ws)
+        } else {
+            Some(draft_only.as_str())
+        };
+        (
+            selected.and_then(path_item).map(str::to_owned),
+            app.ws
+                .sel
+                .is_some_and(|sel| sel.kind() == fastapiclient_core::workspace::Kind::Project),
+        )
+    };
+    if anchor.is_none() && !at_root {
+        open_root_source(ui, c);
+        return;
+    }
+    let operation = state.get_operation_pointer();
+    let path = path_item(&operation);
+    let retained = SOURCE_PATH.with(|cell| {
+        cell.borrow().as_ref().is_some_and(|active| {
+            active.owner == owner
+                && Some(active.anchor.as_str()) == anchor.as_deref()
+                && active.saved == full
+                && path.is_none_or(|path| path == active.path)
+        })
+    });
+    if retained {
+        state.set_source_mode(1);
+        return;
+    }
+    let requested = anchor.is_some();
+    let scoped = anchor.zip(path).and_then(|(anchor, path)| {
+        let keys: Vec<_> = breadcrumb_items(path).into_iter().map(|(key, _)| key).collect();
+        let yaml_key = source_path_offset(&full, &keys, true);
+        let (source, fragment) = PathSource::new(&full, path, &keys, yaml_key)?;
+        Some((
+            SourcePath {
+                owner,
+                anchor,
+                path: path.into(),
+                saved: full.clone(),
+                source,
+            },
+            fragment,
+        ))
+    });
+    let (active, mode, text) = match scoped {
+        Some((active, text)) => (Some(active), 1, text.into()),
+        None if requested => (None, 2, "".into()),
+        None => (None, 0, full),
+    };
+    let route = active
+        .as_ref()
+        .and_then(|active| breadcrumb_items(&active.path).pop().map(|(route, _)| route));
+    state.set_source_route(route.unwrap_or_default().into());
+    let had_path = SOURCE_PATH.with(|cell| cell.replace(active).is_some());
+    if had_path || mode != state.get_source_mode() || state.get_source_text() != text {
+        state.set_jump_offset(-1);
+        ui.global::<crate::CodeEditing>().invoke_reset(3);
+    }
+    state.set_source_rejected(false);
+    state.set_source_mode(mode);
+    state.set_source_text(text);
+}
+
+fn open_root_source(ui: &Main, c: &Ctx) {
+    let Some(project) = c.app.borrow().ws.sel.map(|sel| sel.project) else {
+        return;
+    };
+    flush(ui, c);
+    if c.app.borrow_mut().ws.select_project(project) {
+        let state = ui.global::<ContractState>();
+        state.set_view(2);
+        focus_selection(ui, c);
+        refresh(ui, c, true);
     }
 }
 
@@ -87,6 +244,7 @@ pub fn load(ui: &Main, c: &Ctx) {
 fn check(ui: &Main, text: String, delay: Duration) {
     let generation = CHECK.fetch_add(1, Ordering::SeqCst) + 1;
     let state = ui.global::<ContractState>();
+    FINDINGS.with(|findings| findings.replace(None));
     state.set_status(3);
     state.set_apply_blocked(true);
     let weak = ui.as_weak();
@@ -94,6 +252,7 @@ fn check(ui: &Main, text: String, delay: Duration) {
         timer.start(slint::TimerMode::SingleShot, delay, move || {
             let (weak, text) = (weak.clone(), text.clone());
             std::thread::spawn(move || {
+                let mut findings = None;
                 let (status, apply_blocked, errors, warnings, infos, diagnostic, groups, truncated) =
                     match contract::diagnose(&text) {
                         Err(error) => {
@@ -115,7 +274,8 @@ fn check(ui: &Main, text: String, delay: Duration) {
                             let warnings = report.warnings.len();
                             let infos = report.infos.len();
                             let apply_blocked = report.apply_blocked;
-                            let (groups, truncated) = diagnostic_groups(report.findings, &text);
+                            let (groups, truncated) = diagnostic_groups(report.findings.clone(), &text);
+                            findings = Some((text.into(), report.findings.into()));
                             (
                                 status,
                                 apply_blocked,
@@ -129,7 +289,11 @@ fn check(ui: &Main, text: String, delay: Duration) {
                         }
                     };
                 let _ = slint::invoke_from_event_loop(move || {
-                    if let Some(ui) = weak.upgrade() {
+                    if let Some(ui) = weak.upgrade()
+                        && CHECK.load(Ordering::SeqCst) == generation
+                    {
+                        FINDINGS.with(|cached| cached.replace(findings));
+                        ui.global::<ContractState>().invoke_refresh_operation();
                         publish(
                             &ui,
                             generation,
@@ -144,9 +308,89 @@ fn check(ui: &Main, text: String, delay: Duration) {
                                 truncated,
                             ),
                         );
+                        refresh_scoped(&ui);
                     }
                 });
             });
+        });
+    });
+}
+
+fn operation_findings(
+    findings: &[contract::Finding],
+    pointer: &str,
+    route: &str,
+    method: &str,
+) -> Vec<contract::Finding> {
+    let Some((path_pointer, _)) = pointer.rsplit_once('/') else {
+        return vec![];
+    };
+    let parameters = format!("{path_pointer}/parameters");
+    // Custom rules use JSON Pointers, while roas places routes in bracketed path segments.
+    let route_prefix = format!("#.paths[{route}]");
+    let method_prefix = format!(".{}", method.to_ascii_lowercase());
+    findings
+        .iter()
+        .filter(|finding| {
+            let path = &finding.path;
+            if let Some(path) = path.strip_prefix('#').filter(|path| path.starts_with('/')) {
+                return within_pointer(path, pointer) || within_pointer(path, &parameters);
+            }
+            path.strip_prefix(&route_prefix).is_some_and(|tail| {
+                [method_prefix.as_str(), ".parameters"].into_iter().any(|prefix| {
+                    tail.strip_prefix(prefix)
+                        .is_some_and(|rest| rest.is_empty() || rest.starts_with(['.', '[']))
+                })
+            })
+        })
+        .cloned()
+        .collect()
+}
+
+fn refresh_scoped(ui: &Main) {
+    let state = ui.global::<ContractState>();
+    let pointer = state.get_operation_pointer();
+    state.set_operation_scope_available(!pointer.is_empty());
+    let cached = FINDINGS.with(|findings| findings.borrow().clone());
+    if pointer.is_empty() {
+        state.set_operation_checking(false);
+        return;
+    }
+    state.set_operation_checking(true);
+    let Some((text, findings)) = cached else { return };
+    let generation = CHECK.load(Ordering::SeqCst);
+    let weak = ui.as_weak();
+    let (pointer, route, method) = (
+        pointer.to_string(),
+        state.get_operation_route().to_string(),
+        state.get_operation_method().to_string(),
+    );
+    std::thread::spawn(move || {
+        let findings = operation_findings(&findings, &pointer, &route, &method);
+        let errors = findings
+            .iter()
+            .filter(|finding| finding.severity == contract::Severity::Error)
+            .count();
+        let warnings = findings
+            .iter()
+            .filter(|finding| finding.severity == contract::Severity::Warning)
+            .count();
+        let infos = findings.len() - errors - warnings;
+        let (groups, truncated) = diagnostic_groups(findings, &text);
+        let _ = slint::invoke_from_event_loop(move || {
+            if CHECK.load(Ordering::SeqCst) == generation
+                && let Some(ui) = weak.upgrade()
+            {
+                let state = ui.global::<ContractState>();
+                if state.get_operation_pointer() == pointer.as_str() {
+                    state.set_operation_errors(errors as i32);
+                    state.set_operation_warnings(warnings as i32);
+                    state.set_operation_infos(infos as i32);
+                    state.set_operation_groups(diagnostic_model(groups));
+                    state.set_operation_truncated(truncated);
+                    state.set_operation_checking(false);
+                }
+            }
         });
     });
 }
@@ -186,6 +430,10 @@ fn source_offset(text: &str, path: &str) -> Option<usize> {
 }
 
 fn contextual_source_offset(text: &str, path: &[String]) -> Option<usize> {
+    source_path_offset(text, path, false)
+}
+
+fn source_path_offset(text: &str, path: &[String], exact: bool) -> Option<usize> {
     let mut ancestors: Vec<(usize, String, usize)> = vec![];
     for (indent, key, offset) in source_key_records(text) {
         while ancestors.last().is_some_and(|(level, _, _)| *level >= indent) {
@@ -201,7 +449,7 @@ fn contextual_source_offset(text: &str, path: &[String]) -> Option<usize> {
                 part.parse::<usize>().is_ok()
             }
         });
-        if matches {
+        if matches && (!exact || index == 0) {
             return ancestors.last().map(|(_, _, offset)| *offset);
         }
     }
@@ -357,6 +605,58 @@ fn diagnostics_put_errors_first_before_applying_the_200_finding_limit() {
     );
 }
 
+#[cfg(test)]
+#[test]
+fn operation_scope_includes_path_parameters_and_filters_before_the_display_limit() {
+    let pointer = "/paths/~1pets~1{petId}/get";
+    let route = "/pets/{petId}";
+    let paths = [
+        "#/paths/~1pets~1{petId}/get/responses",
+        "#/paths/~1pets~1{petId}/parameters/0",
+        "#.paths[/pets/{petId}].get.responses[200]",
+        "#.paths[/pets/{petId}].parameters[0]",
+        "#/paths/~1pets~1{petId}/post",
+        "#.paths[/pets/{petId}].getSomething",
+        "#/paths/~1pets~1{petId}~1detail/get",
+        "#/components/schemas/Pet",
+        "",
+    ];
+    let findings = paths
+        .into_iter()
+        .chain(std::iter::repeat_n("#/info", 230))
+        .map(|path| contract::Finding {
+            path: path.into(),
+            rule_id: "test".into(),
+            message: "Finding".into(),
+            severity: contract::Severity::Error,
+        })
+        .collect::<Vec<_>>();
+    let scoped = operation_findings(&findings, pointer, route, "GET");
+    assert_eq!(
+        scoped.iter().map(|finding| finding.path.as_str()).collect::<Vec<_>>(),
+        paths[..4]
+    );
+    assert_eq!(diagnostic_groups(scoped, "").0.len(), 4);
+    assert!(diagnostic_groups(findings, "").1);
+}
+
+#[cfg(test)]
+#[test]
+fn source_operation_jump_uses_the_full_route_in_json_and_yaml() {
+    let keys = ["paths", "/café/~{id}", "get"].map(str::to_owned);
+    let json = r#"{"info":{"title":"Café"},"paths":{"/other":{"get":{}},"/caf\u00e9/~{id}":{"post":{},"get":{}}}}"#;
+    assert_eq!(
+        crate::source_scope::json_member(json, &keys).map(|(key, _)| key),
+        json.rfind("\"get\"")
+    );
+    let yaml = "x-other:\n  paths:\n    '/café/~{id}':\n      get: {}\npaths:\n  '/café/~{id}':\n    get: {}\n";
+    assert_eq!(source_path_offset(yaml, &keys, true), yaml.rfind("get:"));
+    assert_eq!(
+        source_path_offset(yaml, &["paths", "/absent", "get"].map(str::to_owned), true),
+        None
+    );
+}
+
 type PlainItem = (String, String, i32);
 type PlainGroup = (String, i32, Vec<PlainItem>);
 
@@ -438,8 +738,13 @@ fn publish(
     state.set_infos(infos as i32);
     state.set_diagnostics(diagnostic.into());
     state.set_diagnostics_truncated(truncated);
+    state.set_diagnostic_groups(diagnostic_model(groups));
+    state.set_status(status);
+}
+
+fn diagnostic_model(groups: Vec<PlainGroup>) -> ModelRc<DiagnosticGroup> {
     let mut warning_section_started = false;
-    state.set_diagnostic_groups(ModelRc::new(VecModel::from(
+    ModelRc::new(VecModel::from(
         groups
             .into_iter()
             .map(|(path, severity, items)| {
@@ -463,8 +768,7 @@ fn publish(
                 }
             })
             .collect::<Vec<_>>(),
-    )));
-    state.set_status(status);
+    ))
 }
 
 #[cfg(test)]
@@ -600,7 +904,6 @@ fn show_node(ui: &Main, c: &Ctx) {
     )));
     state.set_endpoint_index(picked.map_or(-1, |index| index as i32));
     let endpoint = picked.and_then(|index| operations.get(index));
-    state.set_operation_pointer(endpoint.map_or("", |endpoint| endpoint.pointer.as_str()).into());
     state.set_endpoint_method(
         endpoint
             .map_or_else(String::new, |endpoint| endpoint.method.to_ascii_uppercase())
@@ -801,10 +1104,29 @@ fn change(ui: &Main, c: &Ctx, f: impl FnOnce(&mut Project) -> Result<(), EditErr
 }
 
 /// Source already has the edited text, so keep it directly instead of exporting the applied contract per keypress.
-fn source_changed(ui: &Main, c: &Ctx, text: String) {
+fn source_changed(ui: &Main, c: &Ctx, editor_text: String) {
     if ui.get_testing_draft() {
         ui.invoke_leave_draft();
     }
+    let state = ui.global::<ContractState>();
+    if state.get_source_mode() == 2 {
+        return;
+    }
+    state.set_source_text(editor_text.as_str().into());
+    let text = if state.get_source_mode() == 1 {
+        let merged = SOURCE_PATH.with(|cell| {
+            let mut active = cell.borrow_mut();
+            let active = active.as_mut()?;
+            let merged = active.source.edit(&editor_text)?;
+            active.saved = merged.as_str().into();
+            Some(merged)
+        });
+        state.set_source_rejected(merged.is_none());
+        let Some(merged) = merged else { return };
+        merged
+    } else {
+        editor_text
+    };
     let mut app = c.app.borrow_mut();
     let Some(sel) = app.ws.sel else { return };
     let persist = app.persist;
@@ -819,7 +1141,7 @@ fn source_changed(ui: &Main, c: &Ctx, text: String) {
         app.dirty.insert(id);
     }
     drop(app);
-    let state = ui.global::<ContractState>();
+    state.set_text(text.as_str().into());
     state.set_draft(true);
     state.set_edit_error(0);
     check(ui, text, Duration::from_millis(300));
@@ -827,15 +1149,61 @@ fn source_changed(ui: &Main, c: &Ctx, text: String) {
 
 fn go(ui: &Main, c: &Ctx, pointer: &str) {
     let state = ui.global::<ContractState>();
+    if let Some(path) = pointer.strip_prefix("/paths/") {
+        let mut parts = path.split('/');
+        if let (Some(route), Some(method)) = (parts.next(), parts.next())
+            && METHODS.contains(&method)
+        {
+            let operation = format!("/paths/{route}/{method}");
+            if operation != state.get_operation_pointer().as_str()
+                && contract::parse(&state.get_text())
+                    .is_ok_and(|(doc, _)| doc.pointer(&operation).is_some_and(Value::is_object))
+            {
+                select_draft_operation(ui, c, &operation);
+            }
+        }
+    }
     state.set_pointer(pointer.into());
     state.set_edit_error(0);
     show_node(ui, c);
 }
 
-fn operation_at(ui: &Main, pointer: &str) {
+fn select_draft_operation(ui: &Main, c: &Ctx, pointer: &str) {
     let state = ui.global::<ContractState>();
-    state.set_operation_pointer(pointer.into());
+    let applied = with_project(c, |project| {
+        let before = openapi::operations(project.openapi.as_ref()?);
+        let (doc, _) = contract::parse(&contract::text(project)).ok()?;
+        let after = openapi::operations(&doc);
+        let mut matches = before.iter().enumerate().filter(|(_, candidate)| {
+            contract::resolve_operation(&project.openapi_moves, &before, &after, &candidate.pointer)
+                .is_some_and(|operation| operation.pointer == pointer)
+        });
+        let (index, candidate) = matches.next()?;
+        matches.next().is_none().then(|| (index, candidate.pointer.clone()))
+    })
+    .flatten();
+    let current = {
+        let app = c.app.borrow();
+        crate::openapi_session::pointer(&app.ws).map(str::to_owned)
+    };
+    state.set_all_problems(false);
+    if let Some((index, applied)) = applied {
+        state.set_draft_only_operation("".into());
+        if current.as_deref() != Some(applied.as_str()) {
+            flush(ui, c);
+            let mut app = c.app.borrow_mut();
+            if let Some(sel) = app.ws.sel {
+                app.ws.select_operation(sel.project, index);
+            }
+            drop(app);
+            refresh(ui, c, true);
+        }
+    } else {
+        state.set_draft_only_operation(pointer.into());
+    }
+    sync_operation(ui, c);
     state.set_pointer(pointer.into());
+    refresh_scoped(ui);
 }
 
 fn create_node(ui: &Main, c: &Ctx, key: &str, value: Value) {
@@ -873,26 +1241,34 @@ pub fn rename(ui: &Main, c: &Ctx, name: &str) {
 }
 
 fn apply(ui: &Main, c: &Ctx, unbind: bool) {
+    let state = ui.global::<ContractState>();
+    if state.get_view() == 2 && state.get_source_rejected() {
+        return;
+    }
     flush(ui, c);
+    sync_operation(ui, c);
     let outcome = {
         let mut app = c.app.borrow_mut();
         let Some(sel) = app.ws.sel else { return };
+        let selected = app.ws.operation().map(str::to_owned);
         let Some(project) = app.ws.projects.get_mut(sel.project) else {
             return;
         };
         let before = project.openapi.clone();
-        let moved = ui.global::<ContractState>().get_operation_pointer();
+        let state = ui.global::<ContractState>();
+        let moved = state.get_operation_pointer();
+        let draft_only = state.get_draft_only_operation();
         let applied = contract::apply(project, unbind);
         let changed = project.openapi != before;
         let (id, document) = (project.id.clone(), project.openapi.clone());
         applied.map(|()| {
             // The open operation may have moved or gone.
-            let gone = app.ws.operation().is_some_and(|o| {
+            let gone = selected.as_deref().is_some_and(|o| {
                 document
                     .as_ref()
                     .is_none_or(|d| !openapi::operations(d).iter().any(|x| x.pointer == o))
             });
-            if gone {
+            if gone || !draft_only.is_empty() {
                 let moved = document.as_ref().and_then(|doc| {
                     openapi::operations(doc)
                         .iter()
@@ -900,10 +1276,11 @@ fn apply(ui: &Main, c: &Ctx, unbind: bool) {
                 });
                 if let Some(index) = moved {
                     app.ws.select_operation(sel.project, index);
-                } else {
+                } else if gone {
                     app.ws.select_project(sel.project);
                 }
             }
+            state.set_draft_only_operation("".into());
             save(ui, &mut app, sel.project);
             (id, changed)
         })
@@ -914,6 +1291,8 @@ fn apply(ui: &Main, c: &Ctx, unbind: bool) {
             if changed {
                 invalidate_project_responses(c, &id);
             }
+            sync_operation(ui, c);
+            refresh_scoped(ui);
             refresh(ui, c, true);
         }
         Err(ApplyError::Orphaned(operations)) => {
@@ -943,8 +1322,32 @@ pub fn wire(ui: &Main, c: &Ctx) {
     }
     on!(on_open, |ui, c, view| {
         flush(&ui, c);
-        ui.global::<ContractState>().set_view(view);
+        let state = ui.global::<ContractState>();
+        if state.get_view() == 2 && view != 2 {
+            state.set_jump_offset(-1);
+        }
+        if sync_operation(&ui, c) {
+            refresh_scoped(&ui);
+            if view == 1 {
+                focus_operation(&state);
+            }
+        }
+        state.set_view(view);
         load(&ui, c);
+    });
+    on!(on_source_root, |ui, c| { open_root_source(&ui, c) });
+    on!(on_edit_operation, |ui, c| {
+        sync_operation(&ui, c);
+        let state = ui.global::<ContractState>();
+        focus_operation(&state);
+        state.invoke_open(1);
+    });
+    on!(on_refresh_operation, |ui, c| {
+        let state = ui.global::<ContractState>();
+        let previous = state.get_operation_pointer();
+        if sync_operation(&ui, c) && (previous.is_empty() || within_pointer(&state.get_pointer(), &previous)) {
+            focus_operation(&state);
+        }
     });
     on!(on_pick_endpoint, |ui, c, index| {
         let endpoint = with_project(c, |project| {
@@ -956,7 +1359,7 @@ pub fn wire(ui: &Main, c: &Ctx) {
         })
         .flatten();
         if let Some(endpoint) = endpoint {
-            operation_at(&ui, &endpoint);
+            select_draft_operation(&ui, c, &endpoint);
             show_node(&ui, c);
         }
     });
@@ -974,7 +1377,7 @@ pub fn wire(ui: &Main, c: &Ctx) {
             pointer = contract::add_endpoint(project, route, method)?;
             Ok(())
         }) {
-            operation_at(&ui, &pointer);
+            select_draft_operation(&ui, c, &pointer);
             show_node(&ui, c);
         }
     });
@@ -1003,7 +1406,12 @@ pub fn wire(ui: &Main, c: &Ctx) {
             )
         };
         if to != current.as_str() && change(&ui, c, |project| contract::edit(project, &from, Edit::Rename(key))) {
-            operation_at(&ui, &to);
+            if !state.get_draft_only_operation().is_empty() {
+                state.set_draft_only_operation(to.as_str().into());
+            }
+            sync_operation(&ui, c);
+            state.set_pointer(to.into());
+            refresh_scoped(&ui);
             show_node(&ui, c);
         }
     });
@@ -1143,8 +1551,10 @@ pub fn wire(ui: &Main, c: &Ctx) {
         let pointer = state.get_pointer().to_string();
         if change(&ui, c, |project| contract::edit(project, &pointer, Edit::Remove)) {
             let parent = pointer.rsplit_once('/').map_or("", |(parent, _)| parent);
-            if state.get_operation_pointer() == pointer.as_str() {
-                operation_at(&ui, "");
+            if within_pointer(&state.get_operation_pointer(), &pointer) {
+                state.set_draft_only_operation("".into());
+                sync_operation(&ui, c);
+                refresh_scoped(&ui);
                 go(&ui, c, "/paths");
             } else {
                 go(&ui, c, parent);
@@ -1191,7 +1601,7 @@ pub fn wire(ui: &Main, c: &Ctx) {
             });
         if let Some((operation, target)) = target {
             state.set_view(1);
-            state.set_operation_pointer(operation.into());
+            select_draft_operation(&ui, c, &operation);
             go(&ui, c, &target);
         } else if offset >= 0 {
             state.invoke_jump_source(offset);
@@ -1200,9 +1610,25 @@ pub fn wire(ui: &Main, c: &Ctx) {
     on!(on_edited, |ui, c, text| {
         source_changed(&ui, c, text.to_string());
     });
-    on!(on_jump_source, |ui, _c, offset| {
+    on!(on_jump_source, |ui, c, offset| {
         let state = ui.global::<ContractState>();
         state.set_view(2);
+        load(&ui, c);
+        let offset = if state.get_source_mode() == 0 {
+            offset
+        } else {
+            let local = SOURCE_PATH.with(|cell| {
+                let active = cell.borrow();
+                let active = active.as_ref().filter(|_| !state.get_source_rejected())?;
+                active.source.offset(&state.get_text(), usize::try_from(offset).ok()?)
+            });
+            if let Some(local) = local {
+                local as i32
+            } else {
+                open_root_source(&ui, c);
+                offset
+            }
+        };
         state.set_jump_offset(-1);
         state.set_jump_offset(offset);
     });
@@ -1212,6 +1638,17 @@ pub fn wire(ui: &Main, c: &Ctx) {
             contract::discard(p);
             Ok(())
         });
+        let state = ui.global::<ContractState>();
+        state.set_draft_only_operation("".into());
+        state.set_source_rejected(false);
+        SOURCE_PATH.with(|cell| cell.replace(None));
+        state.set_jump_offset(-1);
+        sync_operation(&ui, c);
+        refresh_scoped(&ui);
+        focus_operation(&state);
+        if state.get_view() == 2 {
+            load_source(&ui, c);
+        }
         show_node(&ui, c);
     });
     on!(on_go, |ui, c, pointer| {

@@ -214,9 +214,20 @@ try:
     settings.write_text('width = 1000\nheight = 700\ntheme = "light"\nsource_findings_height = 150\n')
     start()
     _, source_y, w, h = source_split_geometry()
+    click_text("Design")
+    design_path, _ = shot("panes-design")
+    design_text = run("tesseract", str(design_path), "stdout", "--psm", "11").stdout.lower()
+    assert "finding" not in design_text, design_text
+    click_text("Problems")
+    problems_path, _ = shot("panes-problems")
+    problems_text = run("tesseract", str(problems_path), "stdout", "--psm", "11").stdout.lower()
+    assert "duplicate parameter" in problems_text, problems_text
+    click_text("Source")
+    assert abs(source_split_geometry()[1] - source_y) <= 1
+    print("PASS: Design omits findings and Problems shows them", flush=True)
     drag(w / 2, source_y, 0, -40)
     current_source_y = source_split_geometry()[1]
-    assert abs(current_source_y - source_y + 40) <= 1
+    assert abs(current_source_y - source_y + 40) <= 1, (source_y, current_source_y)
     key("Up")
     assert abs(source_split_geometry()[1] - source_y + 48) <= 1
     key("Down", "Return")
@@ -293,21 +304,16 @@ try:
     click_text("Source")
     assert abs(source_split_geometry()[1] - preferred_y) <= 1
     click_text("Design")
-    design_y = source_split_geometry()[1]
-    assert abs(design_y - preferred_y) <= 1
-    drag(w / 2, design_y, 0, 20)
-    design_y += 20
-    assert abs(source_split_geometry()[1] - design_y) <= 1
     click_text("Source")
-    assert abs(source_split_geometry()[1] - design_y) <= 1
+    assert abs(source_split_geometry()[1] - preferred_y) <= 1
     stop(normal=True)
     saved = tomllib.loads(settings.read_text())
-    assert saved["source_findings_height"] == 240.0, saved
+    assert saved["source_findings_height"] == 260.0, saved
     start()
-    click_text("Design")
-    assert abs(source_split_geometry()[1] - design_y) <= 1
+    click_text("Source")
+    assert abs(source_split_geometry()[1] - preferred_y) <= 1
     stop(normal=True)
-    print("PASS: request, Design, and Source pane resizing, resets, clamping, selection, shared height, and restart persistence")
+    print("PASS: request and Source pane resizing, resets, clamping, selection, and restart persistence")
 finally:
     if app and app.poll() is None:
         app.terminate()

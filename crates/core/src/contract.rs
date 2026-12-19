@@ -759,6 +759,28 @@ pub fn draft_pointer(project: &Project, applied: &str) -> String {
     follow(applied, &project.openapi_moves)
 }
 
+pub fn resolve_operation<'a, 'doc>(
+    moves: &[(String, String)],
+    before: &[openapi::Operation<'_>],
+    after: &'a [openapi::Operation<'doc>],
+    pointer: &str,
+) -> Option<&'a openapi::Operation<'doc>> {
+    let was = before.iter().find(|operation| operation.pointer == pointer)?;
+    let moved = follow(pointer, moves);
+    if moved.is_empty() {
+        return None;
+    }
+    after.iter().find(|operation| operation.pointer == moved).or_else(|| {
+        // Source can rename a path parameter without recording a structured move.
+        let mut fits = after.iter().filter(|operation| {
+            operation.method == was.method
+                && shape(operation.path) == shape(was.path)
+                && !before.iter().any(|old| old.pointer == operation.pointer)
+        });
+        fits.next().filter(|_| fits.next().is_none())
+    })
+}
+
 /// Where a bound operation went after the draft's renames and removals; "" once removed.
 fn follow(pointer: &str, moves: &[(String, String)]) -> String {
     moves.iter().fold(pointer.to_owned(), |at, (from, to)| {
@@ -817,22 +839,7 @@ pub fn apply(project: &mut Project, unbind: bool) -> Result<(), ApplyError> {
     let before = openapi::operations(&old);
     let after = openapi::operations(&new);
     // For each bound operation: where its cases go (`None`: it is gone).
-    let target = |pointer: &str| {
-        let was = before.iter().find(|o| o.pointer == pointer)?;
-        let moved = follow(pointer, &project.openapi_moves);
-        if moved.is_empty() {
-            return None;
-        }
-        after.iter().find(|o| o.pointer == moved).or_else(|| {
-            // A path parameter renamed in the source; only when exactly one new route fits.
-            let mut fits = after.iter().filter(|o| {
-                o.method == was.method
-                    && shape(o.path) == shape(was.path)
-                    && !before.iter().any(|b| b.pointer == o.pointer)
-            });
-            fits.next().filter(|_| fits.next().is_none())
-        })
-    };
+    let target = |pointer: &str| resolve_operation(&project.openapi_moves, &before, &after, pointer);
     let nested = project.folders.iter().flat_map(|f| &f.requests);
     let mut orphaned: Vec<(String, usize)> = vec![];
     for request in project.requests.iter().chain(nested) {

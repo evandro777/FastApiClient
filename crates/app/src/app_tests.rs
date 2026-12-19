@@ -51,6 +51,7 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
 
     creation(&ui, &c);
     contract_drafts(&ui, &c);
+    operation_tabs(&ui, &c, events);
     openapi_workspace(&ui, &c, events);
     remote_follows_project(&ui, &c);
     case_values(&ui, &c);
@@ -706,6 +707,91 @@ fn contract_drafts(ui: &Main, c: &Ctx) {
     std::fs::remove_dir_all(dir).unwrap();
 
     contract_view::check_rejects_stale_results(ui);
+}
+
+fn operation_tabs(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() + Send>>) {
+    let document = serde_json::json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Operations", "version": "1"},
+        "paths": {
+            "/a/{id}": {"get": {"responses": {"200": {"description": "OK"}}}},
+            "/b": {"get": {"responses": {"200": {"description": "OK"}}}}
+        }
+    });
+    let project = openapi::import(&document.to_string()).unwrap().0;
+    c.app.borrow_mut().ws = Workspace::new(vec![project]);
+    c.app.borrow_mut().ws.select_operation(0, 0);
+    refresh(ui, c, true);
+    let state = ui.global::<ContractState>();
+    assert_eq!(ui.get_operation_path(), "/a/{id}");
+    state.invoke_edit_operation();
+    assert_eq!(state.get_view(), 1);
+    assert_eq!(state.get_pointer(), "/paths/~1a~1{id}/get");
+    state.invoke_go("/info".into());
+    assert_eq!(state.get_operation_route(), "/a/{id}");
+    state.invoke_open(2);
+    assert_eq!(state.get_source_mode(), 1);
+    assert!(!state.get_source_text().contains("\"openapi\""));
+    assert!(!state.get_source_text().contains("\"/b\""));
+    let first_path = state.get_source_text();
+    state.invoke_edited(first_path.replace("OK", "First path").into());
+    let draft = fastapiclient_core::contract::parse(&state.get_text()).unwrap().0;
+    assert_eq!(
+        draft["paths"]["/a/{id}"]["get"]["responses"]["200"]["description"],
+        "First path"
+    );
+    assert_eq!(draft["paths"]["/b"], document["paths"]["/b"]);
+    ui.invoke_select(0, -1, -1, 1);
+    assert_eq!(state.get_view(), 2);
+    assert_eq!(state.get_operation_route(), "/b");
+    assert!(state.get_source_text().contains("OK"));
+    state.invoke_source_root();
+    assert_eq!(state.get_source_mode(), 0);
+    assert!(state.get_source_text().contains("\"openapi\""));
+    assert_eq!(state.get_text(), state.get_source_text());
+    state.invoke_open(1);
+    state.invoke_pick_endpoint(0);
+    assert_eq!(state.get_operation_route(), "/a/{id}");
+    assert_eq!(ui.get_operation_path(), "/a/{id}");
+    state.invoke_source_root();
+    state.invoke_edited(document.to_string().replace("/{id}", "/{petId}").into());
+    ui.invoke_select(0, -1, -1, 0);
+    state.invoke_open(3);
+    assert_eq!(state.get_operation_route(), "/a/{petId}");
+    assert_eq!(ui.get_operation_path(), "/a/{id}");
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while state.get_status() == 3 || state.get_operation_checking() {
+        assert!(Instant::now() < deadline, "operation validation");
+        slint::platform::update_timers_and_animations();
+        if let Ok(event) = events.recv_timeout(Duration::from_millis(20)) {
+            event();
+        }
+    }
+    assert!(state.get_scoped_problems());
+    let scoped = state.get_problem_count();
+    assert!(scoped > 0);
+    state.set_all_problems(true);
+    assert!(state.get_problem_count() > scoped);
+    state.invoke_open(2);
+    state.invoke_edited("{".into());
+    assert_eq!(state.get_source_text(), "{");
+    state.invoke_open(3);
+    assert!(state.get_operation_missing());
+    assert!(!state.get_scoped_problems());
+    state.invoke_open(2);
+    assert_eq!(state.get_source_mode(), 1);
+    assert_eq!(state.get_source_text(), "{");
+    state.invoke_discard();
+    assert_eq!(state.get_operation_route(), "/a/{id}");
+    state.invoke_open(1);
+    state.invoke_add_endpoint("/draft-only".into(), 0);
+    assert!(!state.get_draft_only_operation().is_empty());
+    state.invoke_open(0);
+    assert_eq!(state.get_operation_route(), "/draft-only");
+    state.invoke_edit_operation();
+    state.invoke_apply(false);
+    assert!(state.get_draft_only_operation().is_empty());
+    assert_eq!(ui.get_operation_path(), "/draft-only");
 }
 
 fn openapi_workspace(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() + Send>>) {
