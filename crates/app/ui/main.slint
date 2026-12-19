@@ -935,6 +935,7 @@ export component Main inherits Window {
         if kind == 6 { return @tr("Rename project"); }
         if kind == 8 { return @tr("Send a file?"); }
         if kind == 13 { return @tr("Apply the draft?"); }
+        if kind == 15 { return @tr("Remove operation"); }
         if kind == 1 || kind == 4 || kind == 7 { return @tr("Delete"); }
         return @tr("Rename");
     }
@@ -943,12 +944,16 @@ export component Main inherits Window {
         if kind == 2 || kind == 5 || kind == 10 || kind == 11 { return @tr("Create"); }
         if kind == 12 { return @tr("Duplicate"); }
         if kind == 13 { return @tr("Apply"); }
+        if kind == 15 { return @tr("Remove"); }
         if kind == 1 || kind == 4 || kind == 7 { return @tr("Delete"); }
         return @tr("Rename");
     }
     pure function prompt-message(kind: int) -> string {
         if kind == 13 {
             return @tr("These operations are no longer in the contract. Their cases (count in brackets) will be kept as unbound requests:\n{}", root.orphaned-list);
+        }
+        if kind == 15 {
+            return @tr("Remove {} from the draft? Discard the draft to get it back.", ContractState.operation-method + " " + ContractState.operation-route);
         }
         if kind == 1 { return Tr.delete-message(root.selected-kind, root.selected-name); }
         if kind == 7 { return Tr.delete-message(0, root.project-options[root.project-index]); }
@@ -2234,7 +2239,7 @@ export component Main inherits Window {
             || root.prompt-kind == 6 || root.prompt-kind == 9 || root.prompt-kind == 10 || root.prompt-kind == 11 || root.prompt-kind == 14;
         // Uploading a file needs a deliberate choice: a repeated or held Enter that started the Send must not approve it.
         enter-confirms: root.prompt-kind != 8;
-        destructive: root.prompt-kind == 1 || root.prompt-kind == 4 || root.prompt-kind == 7;
+        destructive: root.prompt-kind == 1 || root.prompt-kind == 4 || root.prompt-kind == 7 || root.prompt-kind == 15;
         title: root.prompt-kind == 9 ? root.send-prompt-title : root.prompt-title(root.prompt-kind);
         message: root.prompt-kind == 9 ? root.send-prompt-description : root.prompt-message(root.prompt-kind);
         confirm-label: root.prompt-kind == 9 ? @tr("OK") : root.prompt-confirm(root.prompt-kind);
@@ -2261,6 +2266,7 @@ export component Main inherits Window {
             else if root.prompt-kind == 12 { root.duplicate-request(t); }
             else if root.prompt-kind == 13 { ContractState.apply(true); }
             else if root.prompt-kind == 14 { root.rename-field(t); }
+            else if root.prompt-kind == 15 { ContractState.remove-node(); }
             else { root.env-delete(); }
         }
     }

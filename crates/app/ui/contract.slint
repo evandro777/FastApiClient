@@ -1,5 +1,5 @@
 // Design and Source: two views of one contract draft.
-import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView } from "std-widgets.slint";
+import { Button, CheckBox, ComboBox, LineEdit, ListView, Palette, ScrollView, TextEdit } from "std-widgets.slint";
 import { CodeEdit, CodeEditing } from "code-edit.slint";
 import { CloseButton, DangerButton, GhostButton, SearchBox, StepButton, TabItem } from "controls.slint";
 import { Divider } from "divider.slint";
@@ -11,6 +11,11 @@ export struct Diagnostic { rule-id: string, message: string, offset: int }
 export struct DiagnosticGroup { title: string, detail: string, path: string, severity: int, count: int, warning-start: bool, items: [Diagnostic] }
 export struct BreadcrumbItem { label: string, pointer: string }
 export struct EndpointLink { title: string, detail: string, pointer: string }
+// The operation page. Every row carries the JSON pointer it edits. `location` and `type` index the lists in
+// operation_page.rs (-1: not one of them). A row with a `reference` is read-only.
+export struct ParamRow { pointer: string, name: string, location: int, type: int, required: bool, shared: bool, reference: string, reference-pointer: string }
+export struct MediaRow { pointer: string, name: string, owner: string }
+export struct ResponseRow { pointer: string, status: string, description: string, reference: string, reference-pointer: string, media: [MediaRow] }
 
 export global ContractState {
     in-out property <string> source-find-query;
@@ -38,7 +43,8 @@ export global ContractState {
     in property <bool> operation-scope-available;
     in-out property <bool> all-problems;
     // The strip under the tabs: whenever there is something to apply or a state to explain.
-    out property <bool> draft-bar-shown: self.draft || (self.view == 2 && self.source-rejected)
+    // Always in Design: the bar appearing on the first edit would push the page down under the cursor.
+    out property <bool> draft-bar-shown: self.draft || self.view == 1 || (self.view == 2 && self.source-rejected)
         || (self.view != 0 && (self.status == 1 || self.status == 3 || (self.view == 3 && !self.scoped-problems)));
     out property <bool> scoped-problems: self.operation-scope-available && !self.apply-blocked && !self.all-problems;
     out property <int> problem-errors: self.scoped-problems ? self.operation-errors : self.status == 1 ? 1 : self.errors;
@@ -112,6 +118,40 @@ export global ContractState {
     callback rename-media(string);
     callback save-fragment(string);
     callback remove-node();
+    in property <string> op-summary;
+    in property <string> op-id;
+    in property <string> op-tags;
+    in property <string> op-description;
+    in property <bool> op-deprecated;
+    in property <[ParamRow]> op-params;
+    in property <bool> body-present;
+    in property <bool> body-required;
+    in property <string> body-pointer;
+    in property <string> body-reference;
+    in property <string> body-reference-pointer;
+    in property <[MediaRow]> body-media;
+    in property <[ResponseRow]> op-responses;
+    // The row that owns the inline editor, the node it edits and its text ("" owner: closed).
+    in property <string> open-owner;
+    in property <string> open-key;
+    in property <string> open-text;
+    in-out property <int> jump-token;
+    in-out property <string> jump-anchor;
+    callback page-set(string, string, string);
+    callback page-add-parameter(int);
+    callback page-add-body();
+    callback page-add-media(string, string);
+    callback page-add-response();
+    callback page-set-status(string, string);
+    callback page-remove(string);
+    callback page-open(string, string, string);
+    callback page-save(string);
+    callback page-close();
+    // Design shows the raw tree of the open node instead of its form.
+    in-out property <bool> all-fields;
+    callback page-rename-media(string, string);
+    // Opens Main's confirmation (prompt kind 15); Confirm calls remove-node.
+    callback ask-remove();
 }
 
 component Section inherits TabItem {
@@ -215,7 +255,7 @@ export component DraftBar inherits HorizontalLayout {
     callback try-draft();
     private property <bool> show-counts: ContractState.view == 3 && !ContractState.scoped-problems;
     private property <bool> show-summary: root.show-counts || ContractState.status == 1 || ContractState.status == 3
-        || ContractState.draft;
+        || ContractState.draft || ContractState.view == 1;
     private property <bool> can-edit: ContractState.draft || (ContractState.view == 2 && ContractState.source-rejected);
     height: 32px;
     spacing: 8px;
@@ -225,12 +265,14 @@ export component DraftBar inherits HorizontalLayout {
             : ContractState.status == 3 ? @tr("Checking…")
             : ContractState.status == 1 ? @tr("The draft does not parse.")
             : ContractState.apply-blocked && ContractState.draft ? @tr("Apply is unavailable: the contract is not a supported OpenAPI 3.0 or 3.1 document.")
+            : ContractState.view == 1 && !ContractState.draft ? @tr("No unapplied changes.")
             : ContractState.errors == 1 ? @tr("1 error")
             : ContractState.errors > 1 ? @tr("{} errors", ContractState.errors)
             : ContractState.warnings == 1 ? @tr("1 warning")
             : ContractState.warnings > 1 ? @tr("{} warnings", ContractState.warnings)
             : ContractState.draft ? @tr("Draft not applied yet.") : @tr("No unapplied changes.");
         color: ContractState.view == 0 ? Family.warning
+            : ContractState.view == 1 && !ContractState.draft && ContractState.status != 1 ? Family.muted
             : ContractState.status == 1 || ContractState.errors > 0 ? Family.danger
             : ContractState.warnings > 0 || (ContractState.apply-blocked && ContractState.draft) ? Family.warning : Family.muted;
         wrap: word-wrap;
@@ -254,6 +296,11 @@ export component DraftBar inherits HorizontalLayout {
         enabled: ContractState.draft && ContractState.status != 1 && ContractState.status != 3 && !ContractState.apply-blocked
             && !(ContractState.view == 2 && ContractState.source-rejected);
         clicked => { ContractState.apply(false); }
+    }
+    if ContractState.view == 1 && ContractState.status != 1 && ContractState.endpoint-kind > 0 && ContractState.endpoint-kind != 6: GhostButton {
+        text: ContractState.all-fields ? @tr("Back to the form") : @tr("Edit every field");
+        framed: true;
+        clicked => { ContractState.all-fields = !ContractState.all-fields; }
     }
 }
 
@@ -288,12 +335,20 @@ component DiagnosticList inherits ScrollView {
 component FieldLine inherits Rectangle {
     in property <FieldRow> field;
     height: 36px;
+    // A few keys read better as words; the rest show as they are in the file.
+    pure function title() -> string {
+        if root.field.label == "operationId" { return @tr("Operation ID"); }
+        if root.field.label == "requestBody" { return @tr("Request body"); }
+        if root.field.label == "externalDocs" { return @tr("External docs"); }
+        if root.field.label == "termsOfService" { return @tr("Terms of service"); }
+        return root.field.label;
+    }
     HorizontalLayout {
         spacing: 8px;
         padding-right: 8px;
         Text {
             // Keys are escaped for pointers; `label` is what the user reads.
-            text: root.field.label;
+            text: root.title();
             width: 180px;
             overflow: elide;
             vertical-alignment: center;
@@ -503,14 +558,497 @@ component FragmentEditor inherits VerticalLayout {
     }
 }
 
+// A row the outline can scroll to: the outline sets `jump-anchor` and bumps `jump-token`, the row whose anchor matches
+// reports where it is. `absolute-position` is read when the token changes, so it needs no bookkeeping of its own.
+component Anchored inherits VerticalLayout {
+    in property <string> anchor;
+    callback reveal(length);
+    property <int> token: ContractState.jump-token;
+    changed token => {
+        if ContractState.jump-anchor == root.anchor {
+            root.reveal(root.absolute-position.y);
+        }
+    }
+}
+
+component SectionHead inherits HorizontalLayout {
+    in property <string> title;
+    in property <string> detail;
+    alignment: start;
+    spacing: 8px;
+    height: 28px;
+    Text { text: root.title; font-weight: Family.section-weight; vertical-alignment: center; }
+    Text { text: root.detail; color: Family.muted; vertical-alignment: center; }
+}
+
+component Labeled inherits VerticalLayout {
+    in property <string> label;
+    spacing: 4px;
+    Text { text: root.label; color: Family.muted; }
+    @children
+}
+
+component InlineEditor inherits VerticalLayout {
+    spacing: 6px;
+    property <string> node: ContractState.open-key;
+    init => { CodeEditing.reset(4); }
+    changed node => { editor.text = ContractState.open-text; CodeEditing.reset(4); }
+    editor := CodeEdit {
+        min-height: 120px;
+        text: ContractState.open-text;
+        body-kind: 1;
+        syntax-kind: 0;
+        slot: 4;
+    }
+    if ContractState.edit-error == 4: Text {
+        text: @tr("Enter one valid JSON or YAML value.");
+        color: Family.danger;
+        wrap: word-wrap;
+    }
+    HorizontalLayout {
+        alignment: start;
+        spacing: 8px;
+        Button { text: @tr("Save field"); clicked => { ContractState.page-save(editor.text); } }
+        Button { text: @tr("Close"); clicked => { ContractState.page-close(); } }
+        // Switch between what the row can hold without closing the editor first (a parameter row has no room for both).
+        GhostButton {
+            text: @tr("Schema");
+            enabled: ContractState.open-key != ContractState.open-owner + "/schema";
+            clicked => { ContractState.page-open(ContractState.open-owner, ContractState.open-owner + "/schema", "schema"); }
+        }
+        GhostButton {
+            text: @tr("Example");
+            enabled: ContractState.open-key != ContractState.open-owner + "/example";
+            clicked => { ContractState.page-open(ContractState.open-owner, ContractState.open-owner + "/example", "example"); }
+        }
+    }
+}
+
+component ParamBlock inherits VerticalLayout {
+    in property <ParamRow> p;
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 8px;
+        height: 32px;
+        if root.p.reference == "": LineEdit {
+            horizontal-stretch: 1;
+            min-width: 60px;
+            text: root.p.name;
+            placeholder-text: @tr("Name");
+            edited(value) => { ContractState.page-set(root.p.pointer, "name", value); }
+        }
+        if root.p.reference == "": ComboBox {
+            width: 96px;
+            model: ["path", "query", "header", "cookie"];
+            current-index: root.p.location;
+            selected(value) => { ContractState.page-set(root.p.pointer, "in", value); }
+        }
+        if root.p.reference == "": ComboBox {
+            width: 104px;
+            model: ["string", "integer", "number", "boolean", "array", "object"];
+            current-index: root.p.type;
+            selected(value) => { ContractState.page-set(root.p.pointer, "type", value); }
+        }
+        if root.p.reference == "": CheckBox {
+            text: @tr("Required");
+            checked: root.p.required;
+            enabled: root.p.location != 0;
+            toggled => { ContractState.page-set(root.p.pointer, "required", self.checked ? "true" : "false"); }
+        }
+        if root.p.reference == "": GhostButton {
+            text: @tr("Schema");
+            clicked => { ContractState.page-open(root.p.pointer, root.p.pointer + "/schema", "schema"); }
+        }
+        if root.p.reference != "": Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.p.reference;
+            overflow: elide;
+            font-family: CodeEditing.monospace-family;
+            vertical-alignment: center;
+        }
+        if root.p.reference != "": GhostButton {
+            text: @tr("Open definition");
+            enabled: root.p.reference-pointer != "";
+            clicked => { ContractState.go(root.p.reference-pointer); }
+        }
+        GhostButton { text: @tr("Remove"); clicked => { ContractState.page-remove(root.p.pointer); } }
+    }
+    if ContractState.open-owner == root.p.pointer: InlineEditor { }
+}
+
+component MediaBlock inherits VerticalLayout {
+    in property <MediaRow> m;
+    spacing: 6px;
+    HorizontalLayout {
+        spacing: 8px;
+        height: 32px;
+        // Committed on Enter or when it loses focus: a name typed halfway is not a media type yet.
+        name := LineEdit {
+            horizontal-stretch: 1;
+            min-width: 60px;
+            text: root.m.name;
+            accepted => { ContractState.page-rename-media(root.m.pointer, self.text); }
+            changed has-focus => {
+                if !self.has-focus && self.text != root.m.name {
+                    ContractState.page-rename-media(root.m.pointer, self.text);
+                }
+            }
+        }
+        GhostButton {
+            text: @tr("Schema");
+            clicked => { ContractState.page-open(root.m.pointer, root.m.pointer + "/schema", "schema"); }
+        }
+        GhostButton {
+            text: @tr("Example");
+            clicked => { ContractState.page-open(root.m.pointer, root.m.pointer + "/example", "example"); }
+        }
+        GhostButton { text: @tr("Remove"); clicked => { ContractState.page-remove(root.m.pointer); } }
+    }
+    if ContractState.open-owner == root.m.pointer: InlineEditor { }
+}
+
+component AddMedia inherits HorizontalLayout {
+    in property <string> owner;
+    spacing: 8px;
+    height: 32px;
+    media := LineEdit {
+        horizontal-stretch: 1;
+        placeholder-text: "application/json";
+        accepted => { ContractState.page-add-media(root.owner, self.text == "" ? "application/json" : self.text); }
+    }
+    Button {
+        text: @tr("Add media type");
+        clicked => { ContractState.page-add-media(root.owner, media.text == "" ? "application/json" : media.text); }
+    }
+}
+
+component ResponseBlock inherits VerticalLayout {
+    in property <ResponseRow> r;
+    callback reveal(length);
+    spacing: 6px;
+    property <bool> adding;
+    HorizontalLayout {
+        spacing: 8px;
+        height: 32px;
+        status := LineEdit {
+            width: 76px;
+            text: root.r.status;
+            accepted => { ContractState.page-set-status(root.r.pointer, self.text); }
+            changed has-focus => {
+                if !self.has-focus && self.text != root.r.status {
+                    ContractState.page-set-status(root.r.pointer, self.text);
+                }
+            }
+        }
+        if root.r.reference == "": LineEdit {
+            horizontal-stretch: 1;
+            min-width: 60px;
+            text: root.r.description;
+            placeholder-text: @tr("Description");
+            edited(value) => { ContractState.page-set(root.r.pointer, "description", value); }
+        }
+        if root.r.reference != "": Text {
+            horizontal-stretch: 1;
+            min-width: 0px;
+            text: root.r.reference;
+            overflow: elide;
+            font-family: CodeEditing.monospace-family;
+            vertical-alignment: center;
+        }
+        if root.r.reference != "": GhostButton {
+            text: @tr("Open definition");
+            enabled: root.r.reference-pointer != "";
+            clicked => { ContractState.go(root.r.reference-pointer); }
+        }
+        if root.r.reference == "": GhostButton {
+            text: @tr("Add media type");
+            clicked => { root.adding = !root.adding; }
+        }
+        GhostButton { text: @tr("Remove"); clicked => { ContractState.page-remove(root.r.pointer); } }
+    }
+    for m in root.r.media: Anchored {
+        anchor: m.pointer;
+        reveal(y) => { root.reveal(y); }
+        MediaBlock { m: m; }
+    }
+    if root.adding: AddMedia { owner: root.r.pointer; }
+}
+
+component OutlineEntry inherits Rectangle {
+    in property <string> text;
+    in property <string> detail;
+    in property <string> anchor;
+    in property <int> depth: 0;
+    in property <bool> active: false;
+    height: 26px;
+    border-radius: Family.control-radius;
+    background: root.active ? Palette.foreground.with-alpha(0.12) : touch.has-hover ? Palette.foreground.with-alpha(0.07) : transparent;
+    accessible-role: button;
+    accessible-label: root.text;
+    accessible-action-default => { touch.clicked(); }
+    HorizontalLayout {
+        padding-left: 8px + root.depth * 14px;
+        padding-right: 8px;
+        spacing: 6px;
+        Text {
+            text: root.text;
+            overflow: elide;
+            horizontal-stretch: 1;
+            min-width: 0px;
+            vertical-alignment: center;
+            font-weight: root.depth == 0 ? Family.section-weight : 400;
+            color: root.depth == 0 ? Palette.foreground : Family.muted;
+        }
+        Text { text: root.detail; color: Family.muted; vertical-alignment: center; }
+    }
+    touch := TouchArea {
+        clicked => {
+            ContractState.jump-anchor = root.anchor;
+            ContractState.jump-token += 1;
+        }
+    }
+}
+
+// One page for the whole operation: nothing in it navigates, so there is no way back to find. The outline only scrolls.
+component OperationPage inherits HorizontalLayout {
+    spacing: 12px;
+    property <length> scrolled: -page.content-y + 24px;
+    // The last section never reaches the top of a page that ends right after it, so the end of the page counts as it.
+    property <bool> at-end: content.height > page.visible-height && -page.content-y >= content.height - page.visible-height - 4px;
+    property <int> active: root.at-end || a-responses.absolute-position.y - content.absolute-position.y <= root.scrolled ? 3
+        : a-body.absolute-position.y - content.absolute-position.y <= root.scrolled ? 2
+        : a-params.absolute-position.y - content.absolute-position.y <= root.scrolled ? 1 : 0;
+    function reveal(y: length) {
+        page.content-y = -min(max(0px, y - content.absolute-position.y - 8px), max(0px, content.height - page.visible-height));
+    }
+    page := ScrollView {
+        horizontal-stretch: 1;
+        content := VerticalLayout {
+            // The scroll bar sits over the right edge: keep the controls clear of it.
+            width: page.visible-width - 14px;
+            alignment: start;
+            spacing: 10px;
+            Anchored {
+                anchor: "overview";
+                reveal(y) => { root.reveal(y); }
+                spacing: 8px;
+                SectionHead { title: @tr("Method and route"); }
+                HorizontalLayout {
+                    spacing: 8px;
+                    ComboBox {
+                        width: 100px;
+                        model: ContractState.methods;
+                        current-value: ContractState.endpoint-method;
+                        selected(method) => { ContractState.rename-endpoint(method, true); }
+                    }
+                    route := LineEdit {
+                        horizontal-stretch: 1;
+                        text: ContractState.endpoint-route;
+                        accepted => { ContractState.rename-endpoint(self.text, false); }
+                    }
+                    Button { text: @tr("Set route"); clicked => { ContractState.rename-endpoint(route.text, false); } }
+                }
+                Text { text: @tr("Changing the route moves all methods on that path."); color: Family.muted; wrap: word-wrap; }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Labeled {
+                        label: @tr("Summary");
+                        horizontal-stretch: 1;
+                        LineEdit {
+                            text: ContractState.op-summary;
+                            edited(value) => { ContractState.page-set(ContractState.pointer, "summary", value); }
+                        }
+                    }
+                    Labeled {
+                        label: @tr("Operation ID");
+                        horizontal-stretch: 1;
+                        LineEdit {
+                            text: ContractState.op-id;
+                            edited(value) => { ContractState.page-set(ContractState.pointer, "operationId", value); }
+                        }
+                    }
+                }
+                HorizontalLayout {
+                    spacing: 8px;
+                    Labeled {
+                        label: @tr("Tags, separated by commas");
+                        horizontal-stretch: 1;
+                        LineEdit {
+                            text: ContractState.op-tags;
+                            edited(value) => { ContractState.page-set(ContractState.pointer, "tags", value); }
+                        }
+                    }
+                    VerticalLayout {
+                        alignment: end;
+                        CheckBox {
+                            text: @tr("Deprecated");
+                            checked: ContractState.op-deprecated;
+                            toggled => { ContractState.page-set(ContractState.pointer, "deprecated", self.checked ? "true" : "false"); }
+                        }
+                    }
+                }
+                Labeled {
+                    label: @tr("Description");
+                    TextEdit {
+                        height: 96px;
+                        text: ContractState.op-description;
+                        edited(value) => { ContractState.page-set(ContractState.pointer, "description", value); }
+                    }
+                }
+            }
+            a-params := Anchored {
+                anchor: "params";
+                reveal(y) => { root.reveal(y); }
+                spacing: 6px;
+                SectionHead {
+                    title: @tr("Parameters");
+                    detail: ContractState.op-params.length == 1 ? @tr("1 parameter") : @tr("{} parameters", ContractState.op-params.length);
+                }
+                if ContractState.op-params.length == 0: Text {
+                    text: @tr("No parameters. Add one for a path segment, query string, header or cookie.");
+                    color: Family.muted;
+                    wrap: word-wrap;
+                }
+                for p[i] in ContractState.op-params: VerticalLayout {
+                    spacing: 6px;
+                    if p.shared && (i == 0 || !ContractState.op-params[i - 1].shared): Text {
+                        text: @tr("Shared by every method of this path");
+                        color: Family.muted;
+                    }
+                    Anchored { anchor: p.pointer; reveal(y) => { root.reveal(y); } ParamBlock { p: p; } }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    spacing: 8px;
+                    location := ComboBox { width: 120px; model: ["path", "query", "header", "cookie"]; current-index: 1; }
+                    Button { text: @tr("Add parameter"); clicked => { ContractState.page-add-parameter(location.current-index); } }
+                }
+            }
+            a-body := Anchored {
+                anchor: "body";
+                reveal(y) => { root.reveal(y); }
+                spacing: 6px;
+                SectionHead { title: @tr("Request body"); }
+                if !ContractState.body-present: Text {
+                    text: @tr("This operation takes no request body.");
+                    color: Family.muted;
+                }
+                if !ContractState.body-present: HorizontalLayout {
+                    alignment: start;
+                    Button { text: @tr("Add request body"); clicked => { ContractState.page-add-body(); } }
+                }
+                if ContractState.body-present && ContractState.body-reference != "": HorizontalLayout {
+                    spacing: 8px;
+                    height: 32px;
+                    Text {
+                        horizontal-stretch: 1;
+                        min-width: 0px;
+                        text: ContractState.body-reference;
+                        overflow: elide;
+                        font-family: CodeEditing.monospace-family;
+                        vertical-alignment: center;
+                    }
+                    GhostButton {
+                        text: @tr("Open definition");
+                        enabled: ContractState.body-reference-pointer != "";
+                        clicked => { ContractState.go(ContractState.body-reference-pointer); }
+                    }
+                }
+                if ContractState.body-present && ContractState.body-reference == "": VerticalLayout {
+                    spacing: 6px;
+                    CheckBox {
+                        text: @tr("Required");
+                        checked: ContractState.body-required;
+                        toggled => { ContractState.page-set(ContractState.body-pointer, "required", self.checked ? "true" : "false"); }
+                    }
+                    for m in ContractState.body-media: Anchored {
+                        anchor: m.pointer;
+                        reveal(y) => { root.reveal(y); }
+                        MediaBlock { m: m; }
+                    }
+                    AddMedia { owner: ContractState.body-pointer; }
+                }
+                if ContractState.body-present: HorizontalLayout {
+                    alignment: start;
+                    GhostButton { text: @tr("Remove request body"); clicked => { ContractState.page-remove(ContractState.body-pointer); } }
+                }
+            }
+            a-responses := Anchored {
+                anchor: "responses";
+                reveal(y) => { root.reveal(y); }
+                spacing: 6px;
+                SectionHead {
+                    title: @tr("Responses");
+                    detail: ContractState.op-responses.length == 1 ? @tr("1 response") : @tr("{} responses", ContractState.op-responses.length);
+                }
+                if ContractState.op-responses.length == 0: Text {
+                    text: @tr("No responses. Describe what this operation returns, starting with 200.");
+                    color: Family.muted;
+                    wrap: word-wrap;
+                }
+                for r in ContractState.op-responses: Anchored {
+                    anchor: r.pointer;
+                    reveal(y) => { root.reveal(y); }
+                    ResponseBlock { r: r; reveal(y) => { root.reveal(y); } }
+                }
+                HorizontalLayout {
+                    alignment: start;
+                    Button { text: @tr("Add response"); clicked => { ContractState.page-add-response(); } }
+                }
+            }
+            HorizontalLayout {
+                alignment: start;
+                padding-top: 12px;
+                DangerButton { text: @tr("Remove from draft"); clicked => { ContractState.ask-remove(); } }
+            }
+        }
+    }
+    // Too narrow for a second column: the page alone still does everything.
+    if root.width >= 720px: ScrollView {
+        width: 200px;
+        VerticalLayout {
+            width: 200px;
+            alignment: start;
+            spacing: 2px;
+            OutlineEntry { text: @tr("Method and route"); anchor: "overview"; active: root.active == 0; }
+            OutlineEntry {
+                text: @tr("Parameters");
+                detail: ContractState.op-params.length == 0 ? "" : "\{ContractState.op-params.length}";
+                anchor: "params";
+                active: root.active == 1;
+            }
+            for p in ContractState.op-params: OutlineEntry {
+                text: p.name == "" ? @tr("(no name)") : p.name;
+                detail: p.location >= 0 ? ["path", "query", "header", "cookie"][p.location] : "";
+                anchor: p.pointer;
+                depth: 1;
+            }
+            OutlineEntry { text: @tr("Request body"); anchor: "body"; active: root.active == 2; }
+            for m in ContractState.body-media: OutlineEntry { text: m.name; anchor: m.pointer; depth: 1; }
+            OutlineEntry {
+                text: @tr("Responses");
+                detail: ContractState.op-responses.length == 0 ? "" : "\{ContractState.op-responses.length}";
+                anchor: "responses";
+                active: root.active == 3;
+            }
+            for r in ContractState.op-responses: OutlineEntry { text: r.status; anchor: r.pointer; depth: 1; }
+        }
+    }
+}
+
 component Design inherits VerticalLayout {
     spacing: 8px;
     property <string> new-name;
-    property <bool> all-fields;
+    // Lives in ContractState: its toggle is in the draft bar, above this view.
+    property <bool> all-fields <=> ContractState.all-fields;
     property <string> node-pointer: ContractState.pointer;
     changed node-pointer => { root.all-fields = false; }
+    // The operation open as one page: nothing to navigate, so no tabs, no Up and no breadcrumb.
+    property <bool> page-mode: !root.all-fields && ContractState.active-section == 2 && ContractState.endpoint-kind == 1;
     // Wraps: translated names do not fit one row in the smallest window.
-    FlexboxLayout {
+    // With an operation open, its route in the header is the location; the whole-document tabs would not match the form.
+    if ContractState.active-section != 2: FlexboxLayout {
         spacing: 8px;
         Section { title: @tr("API info"); target: "/info"; active: ContractState.active-section == 0; }
         Section { title: @tr("Servers"); target: "/servers"; active: ContractState.active-section == 1; }
@@ -525,14 +1063,15 @@ component Design inherits VerticalLayout {
         current-index: ContractState.endpoint-index;
         selected(value) => { ContractState.pick-endpoint(self.current-index); }
     }
-    if ContractState.status != 1 && ContractState.endpoint-kind > 0 && ContractState.endpoint-kind != 6: HorizontalLayout {
-        alignment: end;
+    // The one way back: from a section of the document (or a definition reached by a reference) to the open operation.
+    if ContractState.operation-pointer != "" && ContractState.active-section != 2 && ContractState.status != 1: HorizontalLayout {
+        alignment: start;
         GhostButton {
-            text: root.all-fields ? @tr("Back to the form") : @tr("Edit every field");
-            clicked => { root.all-fields = !root.all-fields; }
+            text: "‹ " + ContractState.operation-method + " " + ContractState.operation-route;
+            clicked => { ContractState.go(ContractState.operation-pointer); }
         }
     }
-    FlexboxLayout {
+    if !root.page-mode: FlexboxLayout {
         spacing: 4px;
         Button { text: @tr("Up"); enabled: ContractState.pointer != ""; clicked => { ContractState.up(); } }
         if ContractState.breadcrumbs.length == 0: Text { text: "/"; font-family: CodeEditing.monospace-family; vertical-alignment: center; }
@@ -556,6 +1095,7 @@ component Design inherits VerticalLayout {
             : ContractState.edit-error == 3 ? @tr("Enter a route starting with / and enclose path parameters in braces.")
             : ContractState.edit-error == 4 ? @tr("Enter one valid JSON or YAML value.")
             : ContractState.edit-error == 5 ? @tr("Enter a media type such as application/json.")
+            : ContractState.edit-error == 6 ? @tr("Use a status such as 200 or 4XX, or default.")
             : @tr("Not a number: the value was not changed.");
         color: Family.danger;
         wrap: word-wrap;
@@ -585,7 +1125,8 @@ component Design inherits VerticalLayout {
         }
         Button { text: @tr("Add endpoint"); clicked => { ContractState.add-endpoint(path.text, verb.current-index); } }
     }
-    if ContractState.status != 1 && !ContractState.missing && !root.all-fields
+    if ContractState.status != 1 && !ContractState.missing && root.page-mode: OperationPage { vertical-stretch: 1; }
+    if ContractState.status != 1 && !ContractState.missing && !root.all-fields && !root.page-mode
         && ContractState.endpoint-kind > 0 && ContractState.endpoint-kind != 6: EndpointFields { vertical-stretch: 1; }
     if ContractState.status != 1 && !ContractState.missing && ContractState.endpoint-kind == 6: FragmentEditor { vertical-stretch: 1; }
     if ContractState.status != 1 && !ContractState.missing && (root.all-fields || ContractState.endpoint-kind == 0) && ContractState.scalar: scalar := ScrollView {

@@ -19,8 +19,8 @@ use serde_json::{Value, json};
 use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 
 use crate::{
-    BreadcrumbItem, ContractState, Ctx, Diagnostic, DiagnosticGroup, FieldRow, Main, flush,
-    invalidate_project_responses, refresh, save, source_scope::PathSource,
+    BreadcrumbItem, ContractState, Ctx, Diagnostic, DiagnosticGroup, FieldRow, Main, MediaRow, ParamRow, ResponseRow,
+    flush, invalidate_project_responses, operation_page, refresh, save, source_scope::PathSource,
 };
 
 /// A check that finishes after a newer edit (or another project) must not publish.
@@ -1103,6 +1103,120 @@ fn show_endpoint_node(
         _ => vec![],
     };
     state.set_endpoint_links(ModelRc::new(VecModel::from(entries)));
+    match (end_kind, document, endpoint) {
+        (1, Some(document), Some(endpoint)) => publish_page(state, document, endpoint),
+        _ => close_fragment(state),
+    }
+}
+
+fn close_fragment(state: &ContractState) {
+    state.set_open_owner("".into());
+    state.set_open_key("".into());
+    state.set_open_text("".into());
+}
+
+/// Rows are updated in place when only their values changed: a replaced model rebuilds every row, and the field being
+/// typed in would lose its focus and caret.
+fn sync<T: Clone + PartialEq + 'static>(current: ModelRc<T>, rows: Vec<T>) -> Option<ModelRc<T>> {
+    if let Some(model) = current.as_any().downcast_ref::<VecModel<T>>()
+        && model.row_count() == rows.len()
+    {
+        for (i, row) in rows.into_iter().enumerate() {
+            if model.row_data(i).as_ref() != Some(&row) {
+                model.set_row_data(i, row);
+            }
+        }
+        return None;
+    }
+    Some(ModelRc::new(VecModel::from(rows)))
+}
+
+fn media_rows(media: Vec<operation_page::Media>) -> Vec<MediaRow> {
+    media
+        .into_iter()
+        .map(|m| MediaRow {
+            pointer: m.pointer.into(),
+            name: m.name.into(),
+            owner: m.owner.into(),
+        })
+        .collect()
+}
+
+fn publish_page(state: &ContractState, document: &Value, operation: &openapi::Operation<'_>) {
+    let page = operation_page::page(document, operation);
+    if !within_pointer(&state.get_open_key(), &operation.pointer) {
+        close_fragment(state);
+    }
+    state.set_op_summary(page.summary.into());
+    state.set_op_id(page.operation_id.into());
+    state.set_op_tags(page.tags.into());
+    state.set_op_description(page.description.into());
+    state.set_op_deprecated(page.deprecated);
+    let params = page
+        .params
+        .into_iter()
+        .map(|p| ParamRow {
+            pointer: p.pointer.into(),
+            name: p.name.into(),
+            location: p.location,
+            r#type: p.ty,
+            required: p.required,
+            shared: p.shared,
+            reference: p.reference.into(),
+            reference_pointer: p.reference_pointer.into(),
+        })
+        .collect();
+    if let Some(model) = sync(state.get_op_params(), params) {
+        state.set_op_params(model);
+    }
+    state.set_body_present(page.body.is_some());
+    let body = page.body.unwrap_or(operation_page::Body {
+        pointer: format!("{}/requestBody", operation.pointer),
+        required: false,
+        reference: String::new(),
+        reference_pointer: String::new(),
+        media: vec![],
+    });
+    state.set_body_required(body.required);
+    state.set_body_pointer(body.pointer.into());
+    state.set_body_reference(body.reference.into());
+    state.set_body_reference_pointer(body.reference_pointer.into());
+    if let Some(model) = sync(state.get_body_media(), media_rows(body.media)) {
+        state.set_body_media(model);
+    }
+    // A response row holds its own media model, which never compares equal: rows are replaced, not diffed.
+    let responses = page
+        .responses
+        .into_iter()
+        .map(|r| ResponseRow {
+            pointer: r.pointer.into(),
+            status: r.status.into(),
+            description: r.description.into(),
+            reference: r.reference.into(),
+            reference_pointer: r.reference_pointer.into(),
+            media: ModelRc::new(VecModel::from(media_rows(r.media))),
+        })
+        .collect::<Vec<_>>();
+    let current = state.get_op_responses();
+    if let Some(model) = current.as_any().downcast_ref::<VecModel<ResponseRow>>()
+        && model.row_count() == responses.len()
+    {
+        for (i, row) in responses.into_iter().enumerate() {
+            let same = model.row_data(i).is_some_and(|old| {
+                old.pointer == row.pointer
+                    && old.status == row.status
+                    && old.description == row.description
+                    && old.reference == row.reference
+                    && old.reference_pointer == row.reference_pointer
+                    && old.media.iter().eq(row.media.iter())
+            });
+            if !same {
+                model.set_row_data(i, row);
+            }
+        }
+    } else {
+        state.set_op_responses(ModelRc::new(VecModel::from(responses)));
+    }
 }
 
 /// Applies a change to the draft and marks the project for the autosave.
@@ -1263,6 +1377,71 @@ fn create_node(ui: &Main, c: &Ctx, key: &str, value: Value) {
         })
     {
         go(ui, c, &pointer);
+    }
+}
+
+/// One field of a parameter, body or response at `pointer`.
+fn edit_field(project: &mut Project, pointer: &str, key: &str, value: &str) -> Result<(), EditError> {
+    match key {
+        "type" => {
+            let (doc, _) = contract::parse(&contract::text(project)).map_err(|_| EditError::Unparsed)?;
+            let schema = format!("{pointer}/schema");
+            if doc.pointer(&schema).is_none() {
+                contract::set_field(project, pointer, "schema", json!({"type": value}))
+            } else {
+                contract::set_field(project, &schema, "type", json!(value))
+            }
+        }
+        "required" => contract::set_field(project, pointer, "required", json!(value == "true")),
+        "in" if value == "path" => {
+            // A path parameter is always required. Keep both edits together if either fails.
+            let mut next = project.clone();
+            contract::set_field(&mut next, pointer, "in", json!("path"))?;
+            contract::set_field(&mut next, pointer, "required", json!(true))?;
+            *project = next;
+            Ok(())
+        }
+        _ => contract::set_field(project, pointer, key, json!(value)),
+    }
+}
+
+/// A field of the operation itself. The optional ones vanish when emptied instead of leaving `summary: ""` behind.
+fn operation_field(project: &mut Project, pointer: &str, key: &str, value: &str) -> Result<(), EditError> {
+    let (doc, _) = contract::parse(&contract::text(project)).map_err(|_| EditError::Unparsed)?;
+    let present = doc.pointer(&format!("{pointer}/{key}")).is_some();
+    let new = match key {
+        "summary" | "operationId" | "description" => (!value.is_empty()).then(|| json!(value)),
+        "tags" => {
+            let tags: Vec<&str> = value.split(',').map(str::trim).filter(|tag| !tag.is_empty()).collect();
+            (!tags.is_empty()).then(|| json!(tags))
+        }
+        "deprecated" => (value == "true").then_some(Value::Bool(true)),
+        _ => return edit_field(project, pointer, key, value),
+    };
+    match new {
+        Some(new) => contract::set_field(project, pointer, key, new),
+        None if present => contract::edit(project, &format!("{pointer}/{key}"), Edit::Remove),
+        None => Ok(()),
+    }
+}
+
+/// Adds `value` to the list or object at `parent/key`, creating it first when the contract does not have it yet.
+fn add_to(
+    project: &mut Project,
+    parent: &str,
+    key: &str,
+    name: &str,
+    value: Value,
+    as_list: bool,
+) -> Result<(), EditError> {
+    let (doc, _) = contract::parse(&contract::text(project)).map_err(|_| EditError::Unparsed)?;
+    let node = format!("{parent}/{}", contract::escape(key));
+    if doc.pointer(&node).is_some() {
+        contract::edit(project, &node, Edit::Add(name.to_owned(), value))
+    } else if as_list {
+        contract::set_field(project, parent, key, json!([value]))
+    } else {
+        contract::set_field(project, parent, key, json!({name: value}))
     }
 }
 
@@ -1515,27 +1694,7 @@ pub fn wire(ui: &Main, c: &Ctx) {
     on!(on_endpoint_field, |ui, c, key, value| {
         let state = ui.global::<ContractState>();
         let pointer = state.get_pointer().to_string();
-        if change(&ui, c, |project| match key.as_str() {
-            "type" => {
-                let (doc, _) = contract::parse(&contract::text(project)).map_err(|_| EditError::Unparsed)?;
-                let schema = format!("{pointer}/schema");
-                if doc.pointer(&schema).is_none() {
-                    contract::set_field(project, &pointer, "schema", json!({"type": value.as_str()}))
-                } else {
-                    contract::set_field(project, &schema, "type", json!(value.as_str()))
-                }
-            }
-            "required" => contract::set_field(project, &pointer, "required", json!(value == "true")),
-            "in" if value == "path" => {
-                // A path parameter is always required. Keep both edits together if either fails.
-                let mut next = project.clone();
-                contract::set_field(&mut next, &pointer, "in", json!("path"))?;
-                contract::set_field(&mut next, &pointer, "required", json!(true))?;
-                *project = next;
-                Ok(())
-            }
-            _ => contract::set_field(project, &pointer, &key, json!(value.as_str())),
-        }) {
+        if change(&ui, c, |project| edit_field(project, &pointer, &key, &value)) {
             show_node(&ui, c);
         }
     });
@@ -1700,6 +1859,168 @@ pub fn wire(ui: &Main, c: &Ctx) {
     on!(on_go, |ui, c, pointer| {
         go(&ui, c, &pointer);
     });
+    // The operation page. Each callback names the node it edits, so none of them depends on where the page is open
+    // and none navigates: a change re-reads the page in place.
+    on!(on_page_set, |ui, c, pointer, key, value| {
+        let operation = ui.global::<ContractState>().get_operation_pointer();
+        let result = |project: &mut Project| {
+            if pointer == operation {
+                operation_field(project, &pointer, &key, &value)
+            } else {
+                edit_field(project, &pointer, &key, &value)
+            }
+        };
+        if change(&ui, c, result) {
+            show_node(&ui, c);
+        }
+    });
+    on!(on_page_add_parameter, |ui, c, location| {
+        let operation = ui.global::<ContractState>().get_operation_pointer().to_string();
+        let Some(location) = operation_page::LOCATIONS.get(location as usize) else {
+            return;
+        };
+        let value = json!({"name": "", "in": location, "required": *location == "path", "schema": {"type": "string"}});
+        if change(&ui, c, |project| {
+            add_to(project, &operation, "parameters", "", value, true)
+        }) {
+            show_node(&ui, c);
+        }
+    });
+    on!(on_page_add_body, |ui, c| {
+        let operation = ui.global::<ContractState>().get_operation_pointer().to_string();
+        let body = json!({"content": {"application/json": {}}});
+        if change(&ui, c, |project| {
+            contract::set_field(project, &operation, "requestBody", body)
+        }) {
+            show_node(&ui, c);
+        }
+    });
+    on!(on_page_add_media, |ui, c, owner, name| {
+        let name = name.trim().to_owned();
+        if !media_type(&name) {
+            ui.global::<ContractState>().set_edit_error(5);
+            return;
+        }
+        if change(&ui, c, |project| {
+            add_to(project, &owner, "content", &name, json!({}), false)
+        }) {
+            show_node(&ui, c);
+        }
+    });
+    on!(on_page_add_response, |ui, c| {
+        let operation = ui.global::<ContractState>().get_operation_pointer().to_string();
+        let Some(status) = with_project(c, |project| {
+            let (doc, _) = contract::parse(&contract::text(project)).ok()?;
+            operation_page::next_status(doc.pointer(&format!("{operation}/responses")))
+        })
+        .flatten() else {
+            return;
+        };
+        // A response needs a description to be valid; this is contract text, edited right after.
+        let response = json!({"description": if status.starts_with('2') { "OK" } else { "Error" }});
+        if change(&ui, c, |project| {
+            add_to(project, &operation, "responses", status, response, false)
+        }) {
+            show_node(&ui, c);
+        }
+    });
+    on!(on_page_set_status, |ui, c, pointer, status| {
+        let state = ui.global::<ContractState>();
+        let status = status.trim().to_owned();
+        let Some((parent, current)) = pointer.rsplit_once('/') else {
+            return;
+        };
+        if status == current {
+            return;
+        }
+        if !operation_page::valid_status(&status) {
+            state.set_edit_error(6);
+            return;
+        }
+        let renamed = change(&ui, c, |project| {
+            contract::edit(project, &pointer, Edit::Rename(status.clone()))
+        });
+        // Rows hold pointers, so a rename that moved the open editor's node closes it.
+        if renamed && within_pointer(&state.get_open_key(), &format!("{parent}/{current}")) {
+            close_fragment(&state);
+        }
+        if renamed {
+            show_node(&ui, c);
+        }
+    });
+    on!(on_page_rename_media, |ui, c, pointer, name| {
+        let state = ui.global::<ContractState>();
+        let name = name.trim().to_owned();
+        let Some((_, current)) = pointer.rsplit_once('/') else {
+            return;
+        };
+        if contract::escape(&name) == current {
+            return;
+        }
+        if !media_type(&name) {
+            state.set_edit_error(5);
+            return;
+        }
+        if change(&ui, c, |project| contract::edit(project, &pointer, Edit::Rename(name))) {
+            // The open editor names its node by pointer, which just changed.
+            if within_pointer(&state.get_open_key(), &pointer) {
+                close_fragment(&state);
+            }
+            show_node(&ui, c);
+        }
+    });
+    on!(on_page_remove, |ui, c, pointer| {
+        // Removing an item moves the ones after it, so the open editor (named by pointer) closes first.
+        close_fragment(&ui.global::<ContractState>());
+        if change(&ui, c, |project| contract::edit(project, &pointer, Edit::Remove)) {
+            show_node(&ui, c);
+        }
+    });
+    on!(on_page_open, |ui, c, owner, node, key| {
+        let state = ui.global::<ContractState>();
+        if state.get_open_key() == node {
+            close_fragment(&state);
+            return;
+        }
+        let Some((parent, _)) = node.rsplit_once('/') else {
+            return;
+        };
+        let exists = with_project(c, |project| {
+            contract::parse(&contract::text(project)).is_ok_and(|(doc, _)| doc.pointer(&node).is_some())
+        })
+        .unwrap_or(false);
+        let empty = if key == "schema" { json!({}) } else { Value::Null };
+        if !exists && !change(&ui, c, |project| contract::set_field(project, parent, &key, empty)) {
+            return;
+        }
+        let text = with_project(c, |project| {
+            let (doc, _) = contract::parse(&contract::text(project)).ok()?;
+            serde_json::to_string_pretty(doc.pointer(&node)?).ok()
+        })
+        .flatten()
+        .unwrap_or_default();
+        state.set_open_owner(owner);
+        state.set_open_key(node);
+        state.set_open_text(text.into());
+        state.set_edit_error(0);
+        show_node(&ui, c);
+    });
+    on!(on_page_save, |ui, c, text| {
+        let state = ui.global::<ContractState>();
+        let node = state.get_open_key().to_string();
+        let value = serde_json::from_str(&text).or_else(|_| contract::parse(&text).map(|(value, _)| value));
+        match value {
+            Ok(value) => {
+                if change(&ui, c, |project| contract::edit(project, &node, Edit::Set(value))) {
+                    show_node(&ui, c);
+                }
+            }
+            Err(_) => state.set_edit_error(4),
+        }
+    });
+    on!(on_page_close, |ui, _c| {
+        close_fragment(&ui.global::<ContractState>())
+    });
     on!(on_up, |ui, c| {
         let state = ui.global::<ContractState>();
         let pointer = state.get_pointer();
@@ -1762,10 +2083,93 @@ pub fn wire(ui: &Main, c: &Ctx) {
             show_node(&ui, c);
         }
     });
+    on!(on_ask_remove, |ui, _c| {
+        ui.set_prompt_text("".into());
+        ui.set_prompt_kind(15);
+        ui.set_prompt_open(true);
+    });
     on!(on_ask_rename, |ui, _c, key| {
         RENAMING.with(|r| *r.borrow_mut() = key.to_string());
         ui.set_prompt_text(key.replace("~1", "/").replace("~0", "~").into());
         ui.set_prompt_kind(14);
         ui.set_prompt_open(true);
     });
+}
+
+#[cfg(test)]
+mod page_edit_tests {
+    use super::*;
+
+    const OP: &str = "/paths/~1a/get";
+
+    fn project() -> Project {
+        let source = r#"{"openapi":"3.1.0","info":{"title":"D","version":"1"},"paths":{"/a":{"get":{"summary":"A","tags":["x"],"deprecated":true}}}}"#;
+        openapi::import(source).unwrap().0
+    }
+
+    fn doc(project: &Project) -> Value {
+        contract::parse(&contract::text(project)).unwrap().0
+    }
+
+    #[test]
+    fn emptied_optional_fields_leave_the_operation_instead_of_an_empty_string() {
+        let mut p = project();
+        for key in ["summary", "tags"] {
+            operation_field(&mut p, OP, key, "").unwrap();
+        }
+        operation_field(&mut p, OP, "deprecated", "false").unwrap();
+        // Emptying a field that is already absent is not an error.
+        operation_field(&mut p, OP, "operationId", "").unwrap();
+        let get = doc(&p).pointer(OP).unwrap().clone();
+        assert_eq!(get, json!({}));
+    }
+
+    #[test]
+    fn tags_are_split_on_commas_and_trimmed() {
+        let mut p = project();
+        operation_field(&mut p, OP, "tags", " pets, , read ").unwrap();
+        operation_field(&mut p, OP, "summary", "Get").unwrap();
+        let get = doc(&p).pointer(OP).unwrap().clone();
+        assert_eq!(
+            (&get["tags"], &get["summary"]),
+            (&json!(["pets", "read"]), &json!("Get"))
+        );
+    }
+
+    #[test]
+    fn adding_creates_the_missing_list_or_object_and_then_extends_it() {
+        let mut p = project();
+        add_to(&mut p, OP, "parameters", "", json!({"name": "a"}), true).unwrap();
+        add_to(&mut p, OP, "parameters", "", json!({"name": "b"}), true).unwrap();
+        add_to(&mut p, OP, "responses", "200", json!({"description": ""}), false).unwrap();
+        add_to(&mut p, OP, "responses", "404", json!({"description": ""}), false).unwrap();
+        let get = doc(&p).pointer(OP).unwrap().clone();
+        assert_eq!(get["parameters"].as_array().unwrap().len(), 2);
+        assert_eq!(get["responses"].as_object().unwrap().len(), 2);
+        // A second 200 is refused, not merged.
+        let again = add_to(&mut p, OP, "responses", "200", json!({}), false);
+        assert_eq!(again, Err(EditError::Exists));
+    }
+
+    #[test]
+    fn a_path_parameter_is_always_required() {
+        let mut p = project();
+        add_to(
+            &mut p,
+            OP,
+            "parameters",
+            "",
+            json!({"name": "id", "in": "query", "schema": {"type": "string"}}),
+            true,
+        )
+        .unwrap();
+        let parameter = format!("{OP}/parameters/0");
+        edit_field(&mut p, &parameter, "in", "path").unwrap();
+        edit_field(&mut p, &parameter, "type", "integer").unwrap();
+        let node = doc(&p).pointer(&parameter).unwrap().clone();
+        assert_eq!(
+            (&node["in"], &node["required"], &node["schema"]["type"]),
+            (&json!("path"), &json!(true), &json!("integer"))
+        );
+    }
 }

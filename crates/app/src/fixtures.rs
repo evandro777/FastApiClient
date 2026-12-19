@@ -32,8 +32,27 @@ pub fn contract(ui: &Main, page: &str, mode: u8) {
             step.set_index(i32::from(mode == 2));
             step.invoke_changed();
         }
+        // The operation as one page: empty has nothing in it, single one parameter and two responses, many everything.
         "design" => {
-            state.set_pointer(["/components", "/info", "/paths/~1pets~1{petId}/get"][mode as usize % 3].into());
+            state.set_pointer("/paths/~1pets~1{petId}/get".into());
+            state.invoke_open(1);
+        }
+        // A schema open under its parameter, in place.
+        "design-schema" => {
+            state.set_pointer("/paths/~1pets~1{petId}/get".into());
+            state.invoke_open(1);
+            let parameter = "/paths/~1pets~1{petId}/get/parameters/0";
+            state.invoke_page_open(parameter.into(), format!("{parameter}/schema").into(), "schema".into());
+        }
+        // The confirmation before an operation leaves the draft.
+        "design-remove" => {
+            state.set_pointer("/paths/~1pets~1{petId}/get".into());
+            state.invoke_open(1);
+            state.invoke_ask_remove();
+        }
+        // The pages above the operations; the way back to the operation shows at the top.
+        "design-project" => {
+            state.set_pointer(["/components", "/info", "/servers"][mode as usize % 3].into());
             state.invoke_open(1);
         }
         "problems" => state.invoke_open(3),
@@ -260,6 +279,9 @@ pub fn workspace(mode: usize) -> Workspace {
     let page = std::env::var("FASTAPICLIENT_PAGE").unwrap_or_default();
     let contract_page = [
         "design",
+        "design-schema",
+        "design-project",
+        "design-remove",
         "source",
         "source-find",
         "source-clean",
@@ -358,6 +380,21 @@ pub fn workspace(mode: usize) -> Workspace {
                     }}
                 });
             }
+        }
+        if matches!(page.as_str(), "design" | "design-schema") && mode == 2 {
+            document["components"] = serde_json::json!({"parameters": {"Trace": {"name": "trace", "in": "header", "schema": {"type": "string"}}}});
+            document["paths"]["/pets/{petId}"]["parameters"] =
+                serde_json::json!([{"name": "tenant", "in": "header", "schema": {"type": "string"}}]);
+            let get = &mut document["paths"]["/pets/{petId}"]["get"];
+            get["operationId"] = "getPet".into();
+            let parameters = get["parameters"].as_array_mut().unwrap();
+            parameters.push(serde_json::json!({"name": "limit", "in": "query", "schema": {"type": "integer"}}));
+            parameters.push(serde_json::json!({"$ref": "#/components/parameters/Trace"}));
+            get["requestBody"] = serde_json::json!({"required": true, "content": {
+                "application/json": {"schema": {"type": "object", "properties": {"name": {"type": "string"}}}},
+                "application/xml": {}
+            }});
+            get["responses"]["default"] = serde_json::json!({"$ref": "#/components/responses/Error"});
         }
         if page == "problems" && mode == 1 {
             document["paths"]["/pets/{petId}"]["get"]["operationId"] = "getPet".into();
@@ -482,7 +519,7 @@ pub fn workspace(mode: usize) -> Workspace {
         } else if matches!(
             page.as_str(),
             "openapi-docs" | "docs-draft" | "draft-try" | "authorize" | "source" | "source-find" | "problems"
-        ) || (page == "design" && mode == 2)
+        ) || (matches!(page.as_str(), "design" | "design-schema") && mode == 2)
             || mode == 0
         {
             let index = openapi::operations(project.openapi.as_ref().unwrap())

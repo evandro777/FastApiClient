@@ -311,6 +311,226 @@ msgctxt "EndpointFields"
 msgid "Remove from draft"
 msgstr "Remover do rascunho"
 
+msgctxt "Design"
+msgid "Use a status such as 200 or 4XX, or default."
+msgstr "Use um status como 200 ou 4XX, ou default."
+
+msgctxt "InlineEditor"
+msgid "Enter one valid JSON or YAML value."
+msgstr "Insira um único valor JSON ou YAML válido."
+
+msgctxt "InlineEditor"
+msgid "Save field"
+msgstr "Salvar campo"
+
+msgctxt "InlineEditor"
+msgid "Close"
+msgstr "Fechar"
+
+msgctxt "DraftBar"
+msgid "Edit every field"
+msgstr "Editar todos os campos"
+
+msgctxt "DraftBar"
+msgid "Back to the form"
+msgstr "Voltar ao formulário"
+
+msgctxt "FieldLine"
+msgid "Operation ID"
+msgstr "ID da operação"
+
+msgctxt "FieldLine"
+msgid "Request body"
+msgstr "Corpo da requisição"
+
+msgctxt "FieldLine"
+msgid "External docs"
+msgstr "Documentação externa"
+
+msgctxt "FieldLine"
+msgid "Terms of service"
+msgstr "Termos de serviço"
+
+msgctxt "InlineEditor"
+msgid "Schema"
+msgstr "Esquema"
+
+msgctxt "InlineEditor"
+msgid "Example"
+msgstr "Exemplo"
+
+msgctxt "Main"
+msgid "Remove operation"
+msgstr "Remover operação"
+
+msgctxt "Main"
+msgid "Remove"
+msgstr "Remover"
+
+msgctxt "Main"
+msgid "Remove {} from the draft? Discard the draft to get it back."
+msgstr "Remover {} do rascunho? Descarte o rascunho para recuperá-la."
+
+msgctxt "ParamBlock"
+msgid "Name"
+msgstr "Nome"
+
+msgctxt "ParamBlock"
+msgid "Required"
+msgstr "Obrigatório"
+
+msgctxt "ParamBlock"
+msgid "Schema"
+msgstr "Esquema"
+
+msgctxt "ParamBlock"
+msgid "Open definition"
+msgstr "Abrir definição"
+
+msgctxt "ParamBlock"
+msgid "Remove"
+msgstr "Remover"
+
+msgctxt "MediaBlock"
+msgid "Schema"
+msgstr "Esquema"
+
+msgctxt "MediaBlock"
+msgid "Example"
+msgstr "Exemplo"
+
+msgctxt "MediaBlock"
+msgid "Remove"
+msgstr "Remover"
+
+msgctxt "AddMedia"
+msgid "Add media type"
+msgstr "Adicionar tipo de mídia"
+
+msgctxt "ResponseBlock"
+msgid "Description"
+msgstr "Descrição"
+
+msgctxt "ResponseBlock"
+msgid "Open definition"
+msgstr "Abrir definição"
+
+msgctxt "ResponseBlock"
+msgid "Add media type"
+msgstr "Adicionar tipo de mídia"
+
+msgctxt "ResponseBlock"
+msgid "Remove"
+msgstr "Remover"
+
+msgctxt "OperationPage"
+msgid "Method and route"
+msgstr "Método e rota"
+
+msgctxt "OperationPage"
+msgid "Changing the route moves all methods on that path."
+msgstr "Alterar a rota move todos os métodos desse caminho."
+
+msgctxt "OperationPage"
+msgid "Set route"
+msgstr "Definir rota"
+
+msgctxt "OperationPage"
+msgid "Summary"
+msgstr "Resumo"
+
+msgctxt "OperationPage"
+msgid "Operation ID"
+msgstr "ID da operação"
+
+msgctxt "OperationPage"
+msgid "Tags, separated by commas"
+msgstr "Tags, separadas por vírgula"
+
+msgctxt "OperationPage"
+msgid "Deprecated"
+msgstr "Obsoleto"
+
+msgctxt "OperationPage"
+msgid "Description"
+msgstr "Descrição"
+
+msgctxt "OperationPage"
+msgid "Parameters"
+msgstr "Parâmetros"
+
+msgctxt "OperationPage"
+msgid "1 parameter"
+msgstr "1 parâmetro"
+
+msgctxt "OperationPage"
+msgid "{} parameters"
+msgstr "{} parâmetros"
+
+msgctxt "OperationPage"
+msgid "No parameters. Add one for a path segment, query string, header or cookie."
+msgstr "Nenhum parâmetro. Adicione um para um trecho do caminho, a query string, um cabeçalho ou um cookie."
+
+msgctxt "OperationPage"
+msgid "Shared by every method of this path"
+msgstr "Compartilhados por todos os métodos deste caminho"
+
+msgctxt "OperationPage"
+msgid "Add parameter"
+msgstr "Adicionar parâmetro"
+
+msgctxt "OperationPage"
+msgid "Request body"
+msgstr "Corpo da requisição"
+
+msgctxt "OperationPage"
+msgid "This operation takes no request body."
+msgstr "Esta operação não recebe corpo de requisição."
+
+msgctxt "OperationPage"
+msgid "Add request body"
+msgstr "Adicionar corpo da requisição"
+
+msgctxt "OperationPage"
+msgid "Open definition"
+msgstr "Abrir definição"
+
+msgctxt "OperationPage"
+msgid "Required"
+msgstr "Obrigatório"
+
+msgctxt "OperationPage"
+msgid "Remove request body"
+msgstr "Remover corpo da requisição"
+
+msgctxt "OperationPage"
+msgid "Responses"
+msgstr "Respostas"
+
+msgctxt "OperationPage"
+msgid "1 response"
+msgstr "1 resposta"
+
+msgctxt "OperationPage"
+msgid "{} responses"
+msgstr "{} respostas"
+
+msgctxt "OperationPage"
+msgid "No responses. Describe what this operation returns, starting with 200."
+msgstr "Nenhuma resposta. Descreva o que esta operação retorna, começando pelo 200."
+
+msgctxt "OperationPage"
+msgid "Add response"
+msgstr "Adicionar resposta"
+
+msgctxt "OperationPage"
+msgid "Remove from draft"
+msgstr "Remover do rascunho"
+
+msgctxt "OperationPage"
+msgid "(no name)"
+msgstr "(sem nome)"
+
 msgctxt "FragmentEditor"
 msgid "Save field"
 msgstr "Salvar campo"

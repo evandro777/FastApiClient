@@ -38,6 +38,7 @@ mod instance;
 mod mdview;
 mod openapi_docs_view;
 mod openapi_session;
+mod operation_page;
 mod payload;
 mod sending;
 mod source_scope;
@@ -307,8 +308,9 @@ fn main() {
         }
         Ok("prompt") if fixture_run => fixtures::prompt(&ui),
         Ok(
-            p @ ("design" | "source" | "source-find" | "source-clean" | "source-syntax" | "source-errors" | "reconcile"
-            | "docs-draft" | "attach" | "promote" | "delete-operation" | "problems" | "draft-try" | "authorize"),
+            p @ ("design" | "design-schema" | "design-project" | "design-remove" | "source" | "source-find"
+            | "source-clean" | "source-syntax" | "source-errors" | "reconcile" | "docs-draft" | "attach"
+            | "promote" | "delete-operation" | "problems" | "draft-try" | "authorize"),
         ) if fixture_run => {
             fixtures::contract(&ui, p, fixture_mode.unwrap_or(1) as u8);
         }
