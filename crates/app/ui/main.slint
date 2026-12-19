@@ -984,6 +984,7 @@ export component Main inherits Window {
             send => { root.send(); }
             select(p, f, r, o) => { root.select(p, f, r, o); }
             selected-index: root.tree-selected;
+            project-selected: root.selected-kind == 0 && ContractState.draft-only-operation == "";
             step(d) => { root.step(d); }
             manage => { root.manage-open = true; }
             global-config => { root.global-config(); }

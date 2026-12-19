@@ -1437,6 +1437,12 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                 // Contract headings are not selectable.
                 tree.retain(|t| !matches!(t.kind, Kind::Tag | Kind::Unbound));
                 let at = match tree.iter().position(|t| t.selected) {
+                    // Up from the first row lands on the pinned project row.
+                    Some(0) if delta < 0 => {
+                        drop(app);
+                        ui.invoke_global_config();
+                        return;
+                    }
                     // With the project itself open (no row highlighted), Down goes to the first row.
                     None => (delta > 0).then_some(0),
                     Some(at) => usize::try_from(at as i32 + delta).ok(),

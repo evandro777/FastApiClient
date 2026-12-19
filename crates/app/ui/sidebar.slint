@@ -7,7 +7,7 @@ import { GhostButton, Icon, LabeledIconButton, MenuButton, SearchBox } from "con
 export struct TreeRow {
     text: string,
     depth: int,
-    kind: int, // 1 folder, 2 request, 3 operation, 4 tag, 5 unbound heading (the project has no row)
+    kind: int, // 1 folder, 2 request, 3 operation, 4 tag, 5 unbound heading (the project is the pinned "Project details" row above the model, not a row)
     method: string,
     selected: bool,
     project: int,
@@ -75,6 +75,7 @@ export component Sidebar inherits Rectangle {
     callback select(int, int, int, int);
     callback step(int); // Up (-1) or Down (1): select the neighbouring row
     in property <int> selected-index: -1;
+    in property <bool> project-selected; // the pinned project row is the open one
     callback menu(); // the burger: opens Preferences
     callback manage(); // opens the Manage menu (projects, import, export, global config)
     callback global-config();
@@ -165,12 +166,6 @@ export component Sidebar inherits Rectangle {
                         selected(v) => { root.project-activated(self.current-index); }
                     }
                     LabeledIconButton {
-                        glyph: @image-url("icons/sliders.svg");
-                        label: @tr("Project details");
-                        enabled: root.project-options.length > 0;
-                        clicked => { root.global-config(); }
-                    }
-                    LabeledIconButton {
                         glyph: @image-url("icons/more-horizontal.svg");
                         label: @tr("Manage");
                         clicked => { root.manage(); }
@@ -239,6 +234,39 @@ export component Sidebar inherits Rectangle {
                 text: root.filter != "" ? @tr("No matching requests") : @tr("Empty project. Add a folder or a request.");
                 color: Family.muted;
                 wrap: word-wrap;
+            }
+            // The project itself, pinned above the tree (it has no row in `rows`, so tree indexes are unaffected).
+            if root.project-options.length > 0: root-row := Rectangle {
+                height: 28px;
+                border-radius: 4px;
+                background: root.project-selected ? Family.selected : root-touch.has-hover ? Palette.foreground.with-alpha(0.06) : transparent;
+                if root.project-selected: Rectangle {
+                    x: 0px;
+                    width: Family.selected-bar;
+                    height: parent.height * 0.6;
+                    y: (parent.height - self.height) / 2;
+                    border-radius: 1.5px;
+                    background: Palette.accent-background;
+                }
+                root-touch := TouchArea { clicked => { root.global-config(); keys.focus(); } }
+                HorizontalLayout {
+                    padding-left: 6px;
+                    padding-right: 6px;
+                    spacing: 6px;
+                    VerticalLayout {
+                        alignment: center;
+                        Icon { source: @image-url("icons/sliders.svg"); width: 14px; height: 14px; }
+                    }
+                    Text {
+                        text: @tr("Project details");
+                        overflow: elide;
+                        min-width: 0px;
+                        horizontal-stretch: 1;
+                        vertical-alignment: center;
+                        font-weight: 600;
+                        color: Palette.foreground;
+                    }
+                }
             }
             tree-scroll := ScrollView {
                 // `alignment: start` or a short list would spread its rows over the whole height.
