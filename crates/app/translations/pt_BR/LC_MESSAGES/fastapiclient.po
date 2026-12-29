@@ -51,10 +51,6 @@ msgctxt "Main"
 msgid "Edit operation"
 msgstr "Editar operação"
 
-msgctxt "Main"
-msgid "Apply the draft to view docs for this operation."
-msgstr "Aplique o rascunho para ver a documentação desta operação."
-
 msgctxt "ContractView"
 msgid "This operation could not be matched in the draft."
 msgstr "Não foi possível identificar esta operação no rascunho."
@@ -92,8 +88,8 @@ msgid "Testing draft"
 msgstr "Testando rascunho"
 
 msgctxt "Main"
-msgid "Back to Design"
-msgstr "Voltar ao Design"
+msgid "Back to the draft"
+msgstr "Voltar ao rascunho"
 
 msgctxt "Main"
 msgid "Endpoint docs"
@@ -168,8 +164,8 @@ msgid "{} warnings"
 msgstr "{} avisos"
 
 msgctxt "DraftBar"
-msgid "Docs shows the applied contract. This draft is not applied yet."
-msgstr "A documentação mostra o contrato aplicado. Este rascunho ainda não foi aplicado."
+msgid "Marked blocks are not applied yet. Try and Export docs still use the applied contract."
+msgstr "Os blocos marcados ainda não foram aplicados. Testar e Exportar docs ainda usam o contrato aplicado."
 
 msgctxt "DraftBar"
 msgid "Apply is unavailable: the contract is not a supported OpenAPI 3.0 or 3.1 document."
@@ -186,10 +182,6 @@ msgstr "Contrato inteiro"
 msgctxt "Main"
 msgid "Showing this path only"
 msgstr "Mostrando só este caminho"
-
-msgctxt "Main"
-msgid "Edit in Design"
-msgstr "Editar em Design"
 
 msgctxt "Sidebar"
 msgid "Not in the contract"
@@ -412,6 +404,14 @@ msgid "Description"
 msgstr "Descrição"
 
 msgctxt "ResponseBlock"
+msgid "Shared response"
+msgstr "Resposta compartilhada"
+
+msgctxt "ResponseBlock"
+msgid "No shared responses available"
+msgstr "Nenhuma resposta compartilhada disponível"
+
+msgctxt "ResponseBlock"
 msgid "Open definition"
 msgstr "Abrir definição"
 
@@ -423,113 +423,245 @@ msgctxt "ResponseBlock"
 msgid "Remove"
 msgstr "Remover"
 
-msgctxt "OperationPage"
-msgid "Method and route"
-msgstr "Método e rota"
-
-msgctxt "OperationPage"
+msgctxt "RouteEditor"
 msgid "Changing the route moves all methods on that path."
 msgstr "Alterar a rota move todos os métodos desse caminho."
 
-msgctxt "OperationPage"
+msgctxt "RouteEditor"
 msgid "Set route"
 msgstr "Definir rota"
 
-msgctxt "OperationPage"
-msgid "Summary"
-msgstr "Resumo"
+msgctxt "Done"
+msgid "Done"
+msgstr "Concluir"
 
-msgctxt "OperationPage"
-msgid "Operation ID"
-msgstr "ID da operação"
+msgctxt "Done"
+msgid "Cancel"
+msgstr "Cancelar"
 
-msgctxt "OperationPage"
-msgid "Tags, separated by commas"
-msgstr "Tags, separadas por vírgula"
-
-msgctxt "OperationPage"
-msgid "Deprecated"
-msgstr "Obsoleto"
-
-msgctxt "OperationPage"
+msgctxt "ContractState"
 msgid "Description"
 msgstr "Descrição"
 
-msgctxt "OperationPage"
-msgid "Parameters"
-msgstr "Parâmetros"
+msgctxt "ContractState"
+msgid "example"
+msgstr "exemplo"
 
-msgctxt "OperationPage"
-msgid "1 parameter"
-msgstr "1 parâmetro"
+msgctxt "ContractState"
+msgid "response header"
+msgstr "cabeçalho de resposta"
 
-msgctxt "OperationPage"
-msgid "{} parameters"
-msgstr "{} parâmetros"
+msgctxt "ContractState"
+msgid "response link"
+msgstr "link de resposta"
 
-msgctxt "OperationPage"
-msgid "No parameters. Add one for a path segment, query string, header or cookie."
-msgstr "Nenhum parâmetro. Adicione um para um trecho do caminho, a query string, um cabeçalho ou um cookie."
+msgctxt "ContractState"
+msgid "callback"
+msgstr "callback"
 
-msgctxt "OperationPage"
-msgid "Shared by every method of this path"
-msgstr "Compartilhados por todos os métodos deste caminho"
+msgctxt "ContractState"
+msgid "extension"
+msgstr "extensão"
 
-msgctxt "OperationPage"
-msgid "Add parameter"
-msgstr "Adicionar parâmetro"
+msgctxt "DetailsSection"
+msgid "Named examples"
+msgstr "Exemplos nomeados"
 
-msgctxt "OperationPage"
-msgid "Request body"
-msgstr "Corpo da requisição"
+msgctxt "DetailsSection"
+msgid "Headers"
+msgstr "Cabeçalhos"
 
-msgctxt "OperationPage"
-msgid "This operation takes no request body."
-msgstr "Esta operação não recebe corpo de requisição."
+msgctxt "DetailsSection"
+msgid "Links"
+msgstr "Links"
 
-msgctxt "OperationPage"
-msgid "Add request body"
-msgstr "Adicionar corpo da requisição"
+msgctxt "DetailsSection"
+msgid "Callbacks"
+msgstr "Callbacks"
 
-msgctxt "OperationPage"
+msgctxt "DetailsSection"
+msgid "Extensions"
+msgstr "Extensões"
+
+msgctxt "DetailsSection"
+msgid "Add {}"
+msgstr "Adicionar {}"
+
+msgctxt "DetailsSection"
+msgid "Edit {}"
+msgstr "Editar {}"
+
+msgctxt "ExamplePencil"
+msgid "Edit {}"
+msgstr "Editar {}"
+
+msgctxt "DetailEditor"
+msgid "Edit description"
+msgstr "Editar descrição"
+
+msgctxt "DetailEditor"
+msgid "Edit {}"
+msgstr "Editar {}"
+
+msgctxt "DetailEditor"
+msgid "Add {}"
+msgstr "Adicionar {}"
+
+msgctxt "DetailEditor"
+msgid "Name"
+msgstr "Nome"
+
+msgctxt "DetailEditor"
+msgid "JSON or YAML"
+msgstr "JSON ou YAML"
+
+msgctxt "DetailEditor"
+msgid "Enter one valid JSON or YAML value."
+msgstr "Insira um valor JSON ou YAML válido."
+
+msgctxt "DetailEditor"
+msgid "Enter a name that isn’t already used."
+msgstr "Insira um nome que ainda não esteja em uso."
+
+msgctxt "DetailEditor"
+msgid "Extension names must start with x-."
+msgstr "Os nomes das extensões devem começar com x-."
+
+msgctxt "DetailEditor"
+msgid "Enter a JSON or YAML object for this entry."
+msgstr "Insira um objeto JSON ou YAML para este item."
+
+msgctxt "DetailEditor"
+msgid "Remove “{}” from the draft?"
+msgstr "Remover “{}” do rascunho?"
+
+msgctxt "DetailEditor"
+msgid "Remove"
+msgstr "Remover"
+
+msgctxt "DetailEditor"
+msgid "Cancel"
+msgstr "Cancelar"
+
+msgctxt "DetailEditor"
+msgid "Done"
+msgstr "Concluir"
+
+msgctxt "ParamBlock"
+msgid "Description"
+msgstr "Descrição"
+
+msgctxt "BodyEditor"
+msgid "Description"
+msgstr "Descrição"
+
+msgctxt "HeaderFields"
+msgid "Summary"
+msgstr "Resumo"
+
+msgctxt "HeaderFields"
+msgid "Operation ID"
+msgstr "ID da operação"
+
+msgctxt "HeaderFields"
+msgid "Tags, separated by commas"
+msgstr "Tags, separadas por vírgula"
+
+msgctxt "HeaderFields"
+msgid "Deprecated"
+msgstr "Obsoleto"
+
+msgctxt "HeaderEditor"
+msgid "Edit summary and description"
+msgstr "Editar resumo e descrição"
+
+msgctxt "HeaderEditor"
+msgid "Description"
+msgstr "Descrição"
+
+msgctxt "BodyEditor"
 msgid "Open definition"
 msgstr "Abrir definição"
 
-msgctxt "OperationPage"
+msgctxt "BodyEditor"
 msgid "Required"
 msgstr "Obrigatório"
 
-msgctxt "OperationPage"
+msgctxt "BodyEditor"
 msgid "Remove request body"
 msgstr "Remover corpo da requisição"
 
-msgctxt "OperationPage"
-msgid "Responses"
-msgstr "Respostas"
+msgctxt "MarkChip"
+msgid "Removed"
+msgstr "Removido"
 
-msgctxt "OperationPage"
-msgid "1 response"
-msgstr "1 resposta"
+msgctxt "MarkChip"
+msgid "New"
+msgstr "Novo"
 
-msgctxt "OperationPage"
-msgid "{} responses"
-msgstr "{} respostas"
+msgctxt "MarkChip"
+msgid "Changed"
+msgstr "Alterado"
 
-msgctxt "OperationPage"
-msgid "No responses. Describe what this operation returns, starting with 200."
-msgstr "Nenhuma resposta. Descreva o que esta operação retorna, começando pelo 200."
+msgctxt "Main"
+msgid "Edit method and route"
+msgstr "Editar método e rota"
 
-msgctxt "OperationPage"
+msgctxt "Main"
+msgid "Edit parameter"
+msgstr "Editar parâmetro"
+
+msgctxt "Main"
+msgid "Edit request body"
+msgstr "Editar corpo da requisição"
+
+msgctxt "Main"
+msgid "Edit response"
+msgstr "Editar resposta"
+
+msgctxt "Main"
+msgid "Edit summary and description"
+msgstr "Editar resumo e descrição"
+
+msgctxt "Main"
+msgid "Add parameter"
+msgstr "Adicionar parâmetro"
+
+msgctxt "Main"
 msgid "Add response"
 msgstr "Adicionar resposta"
 
-msgctxt "OperationPage"
+msgctxt "Main"
+msgid "Add request body"
+msgstr "Adicionar corpo da requisição"
+
+msgctxt "Main"
 msgid "Remove from draft"
 msgstr "Remover do rascunho"
 
-msgctxt "OperationPage"
-msgid "(no name)"
-msgstr "(sem nome)"
+msgctxt "Main"
+msgid "That name is empty or already used."
+msgstr "Esse nome está vazio ou já está em uso."
+
+msgctxt "Main"
+msgid "Enter a route starting with / and enclose path parameters in braces."
+msgstr "Insira uma rota que comece com / e coloque os parâmetros de caminho entre chaves."
+
+msgctxt "Main"
+msgid "Enter one valid JSON or YAML value."
+msgstr "Insira um valor JSON ou YAML válido."
+
+msgctxt "Main"
+msgid "Enter a media type such as application/json."
+msgstr "Insira um tipo de mídia, como application/json."
+
+msgctxt "Main"
+msgid "Use a status such as 200 or 4XX, or default."
+msgstr "Use um status como 200 ou 4XX, ou default."
+
+msgctxt "Main"
+msgid "Not a number: the value was not changed."
+msgstr "Não é um número: o valor não foi alterado."
 
 msgctxt "FragmentEditor"
 msgid "Save field"
@@ -1490,6 +1622,10 @@ msgstr "Parâmetros"
 msgctxt "Main"
 msgid "Headers"
 msgstr "Cabeçalhos"
+
+msgctxt "Main"
+msgid "Links"
+msgstr "Links"
 
 msgctxt "Main"
 msgid "Body"

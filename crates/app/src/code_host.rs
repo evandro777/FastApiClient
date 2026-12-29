@@ -11,9 +11,9 @@ use slint::{ComponentHandle, Model, ModelRc, SharedString, VecModel};
 use crate::{CodeEditing, EditorHost, EditorView, GutterRow, KeyReply, Main, SelRect, Span, editor, payload};
 
 pub const REQUEST: usize = 0;
-const SLOTS: usize = 5;
-/// The two slots of the contract view, whose text may be JSON or YAML.
-const CONTRACT: [usize; 2] = [3, 4];
+const SLOTS: usize = 6;
+/// Contract editors can contain either JSON or YAML.
+const CONTRACT: [usize; 3] = [3, 4, 5];
 
 fn spaces(ui: &Main) -> usize {
     if ui.get_indent_spaces() == 2 { 2 } else { 4 }

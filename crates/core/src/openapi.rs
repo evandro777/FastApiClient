@@ -25,6 +25,8 @@ pub struct OperationDocs {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ParameterDoc {
+    /// The row an editor names: the operation's or the path's `parameters/<i>`.
+    pub pointer: String,
     pub name: String,
     pub location: String,
     pub required: bool,
@@ -39,6 +41,7 @@ pub struct ParameterDoc {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct RequestBodyDoc {
+    pub pointer: String,
     pub required: bool,
     pub description: String,
     pub media: Vec<MediaDoc>,
@@ -47,6 +50,7 @@ pub struct RequestBodyDoc {
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ResponseDoc {
+    pub pointer: String,
     pub status: String,
     pub description: String,
     pub media: Vec<MediaDoc>,
@@ -64,6 +68,7 @@ pub struct MediaDoc {
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct ExampleDoc {
     pub name: String,
+    pub key: Option<String>,
     pub description: String,
     pub value: Option<String>,
     pub external_url: Option<String>,
@@ -134,20 +139,36 @@ fn operation_name(operation: &Value, method: &str, path: &str) -> String {
 
 /// The operation's parameters over the path's, with local references followed. One that cannot be keeps its `$ref`.
 fn path_parameters(document: &Value, path_item: &Value, operation: &Value) -> Vec<Value> {
-    let list = |owner: &Value| -> Vec<Value> {
+    parameter_entries(document, "", path_item, "", operation)
+        .into_iter()
+        .map(|(_, parameter)| parameter)
+        .collect()
+}
+
+/// The same merge as `path_parameters`, each parameter with the pointer of the row that declares it (the
+/// `$ref` row itself, not its target), which is what an editor names.
+fn parameter_entries(
+    document: &Value,
+    path_pointer: &str,
+    path_item: &Value,
+    operation_pointer: &str,
+    operation: &Value,
+) -> Vec<(String, Value)> {
+    let list = |owner: &Value, pointer: &str| -> Vec<(String, Value)> {
         let items = owner.get("parameters").and_then(Value::as_array);
         items
             .into_iter()
             .flatten()
-            .map(|p| local(document, p).clone())
+            .enumerate()
+            .map(|(i, p)| (format!("{pointer}/parameters/{i}"), local(document, p).clone()))
             .collect()
     };
-    let mut params = list(path_item);
-    for parameter in list(operation) {
+    let mut params = list(path_item, path_pointer);
+    for (pointer, parameter) in list(operation, operation_pointer) {
         if let (Some(name), Some(location)) = (parameter.get("name"), parameter.get("in")) {
-            params.retain(|p| p.get("name") != Some(name) || p.get("in") != Some(location));
+            params.retain(|(_, p)| p.get("name") != Some(name) || p.get("in") != Some(location));
         }
-        params.push(parameter);
+        params.push((pointer, parameter));
     }
     params
 }
@@ -533,6 +554,7 @@ fn docs_examples(document: &Value, owner: &Value, schema: Option<&Value>) -> Vec
     if let Some(value) = owner.get("example") {
         return vec![ExampleDoc {
             name: "Example".into(),
+            key: None,
             description: String::new(),
             value: Some(json(value)),
             external_url: None,
@@ -545,6 +567,7 @@ fn docs_examples(document: &Value, owner: &Value, schema: Option<&Value>) -> Vec
             .map(|(name, original)| {
                 let resolved = docs_local(document, original);
                 ExampleDoc {
+                    key: Some(name.clone()),
                     name: resolved
                         .and_then(|example| example.get("summary"))
                         .and_then(Value::as_str)
@@ -569,6 +592,7 @@ fn docs_examples(document: &Value, owner: &Value, schema: Option<&Value>) -> Vec
     if let Some(value) = schema.get("example") {
         return vec![ExampleDoc {
             name: "Schema example".into(),
+            key: None,
             description: String::new(),
             value: Some(json(value)),
             external_url: None,
@@ -583,6 +607,7 @@ fn docs_examples(document: &Value, owner: &Value, schema: Option<&Value>) -> Vec
         .enumerate()
         .map(|(index, value)| ExampleDoc {
             name: format!("Schema example {}", index + 1),
+            key: None,
             description: String::new(),
             value: Some(json(value)),
             external_url: None,
@@ -622,9 +647,10 @@ pub fn operation_docs(document: &Value, pointer: &str) -> Option<OperationDocs> 
     let operation = operations(document).into_iter().find(|o| o.pointer == pointer)?;
     let value = operation.value;
     let path_item = operation.path_item;
-    let parameters = path_parameters(document, path_item, value)
+    let path_pointer = operation.pointer.rsplit_once('/').map_or("", |(path, _)| path);
+    let parameters = parameter_entries(document, path_pointer, path_item, &operation.pointer, value)
         .into_iter()
-        .map(|original| {
+        .map(|(pointer, original)| {
             let parameter = docs_local(document, &original).unwrap_or(&original);
             let original_schema = parameter.get("schema");
             let schema = original_schema.and_then(|schema| docs_local(document, schema));
@@ -639,6 +665,7 @@ pub fn operation_docs(document: &Value, pointer: &str) -> Option<OperationDocs> 
                 }
             });
             ParameterDoc {
+                pointer,
                 name: string(parameter.get("name")).to_owned(),
                 location: string(parameter.get("in")).to_owned(),
                 required: parameter.get("required").and_then(Value::as_bool) == Some(true),
@@ -661,6 +688,7 @@ pub fn operation_docs(document: &Value, pointer: &str) -> Option<OperationDocs> 
     let request_body = value.get("requestBody").map(|original| {
         let body = docs_local(document, original).unwrap_or(original);
         RequestBodyDoc {
+            pointer: format!("{}/requestBody", operation.pointer),
             required: body.get("required").and_then(Value::as_bool) == Some(true),
             description: string(body.get("description")).to_owned(),
             media: media_docs(document, body.get("content")),
@@ -675,6 +703,7 @@ pub fn operation_docs(document: &Value, pointer: &str) -> Option<OperationDocs> 
         .map(|(status, original)| {
             let response = docs_local(document, original).unwrap_or(original);
             ResponseDoc {
+                pointer: format!("{}/responses/{}", operation.pointer, crate::contract::escape(status)),
                 status: status.clone(),
                 description: string(response.get("description")).to_owned(),
                 media: media_docs(document, response.get("content")),
@@ -756,6 +785,183 @@ pub fn operation_docs(document: &Value, pointer: &str) -> Option<OperationDocs> 
         security,
         servers,
         references,
+    })
+}
+
+/// How a block of the draft differs from the applied contract.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Mark {
+    #[default]
+    None,
+    Changed,
+    New,
+    Removed,
+}
+
+/// An operation's docs from the draft, each block marked against the applied contract. Blocks the draft removed stay
+/// in the lists, marked `Removed`, so the reader sees what Apply would take away.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct OverlayDocs {
+    pub docs: OperationDocs,
+    pub header: Mark,
+    pub parameters: Vec<Mark>,
+    pub body: Mark,
+    pub responses: Vec<Mark>,
+}
+
+fn mark<T: PartialEq>(applied: Option<&T>, draft: &T) -> Mark {
+    match applied {
+        None => Mark::New,
+        Some(applied) if applied == draft => Mark::None,
+        Some(_) => Mark::Changed,
+    }
+}
+
+/// `draft` is what the page shows; `applied` is what Try and the export use. Without a draft pass the applied
+/// contract twice and every mark is `None`.
+// shortcut: a block is matched by name+location (a parameter also by its row) / status under the same operation
+// pointer, so a route renamed in the draft shows as New (nothing to compare with) and a renamed status as Removed + New;
+// fine until moves are tracked.
+pub fn operation_overlay(applied: Option<&Value>, draft: &Value, pointer: &str) -> Option<OverlayDocs> {
+    let mut docs = operation_docs(draft, pointer)?;
+    let before = applied.and_then(|document| operation_docs(document, pointer));
+    let Some(before) = before else {
+        return Some(OverlayDocs {
+            header: if applied.is_some() { Mark::New } else { Mark::None },
+            parameters: vec![Mark::None; docs.parameters.len()],
+            body: Mark::None,
+            responses: vec![Mark::None; docs.responses.len()],
+            docs,
+        });
+    };
+    // Rows move when another is added above them, so compare without where they are declared.
+    let bare = |mut p: ParameterDoc| {
+        p.pointer.clear();
+        p
+    };
+    let same = |a: &ParameterDoc, b: &ParameterDoc| a.name == b.name && a.location == b.location;
+    let previous = |pointer: &str| applied.and_then(|document| document.pointer(pointer));
+    let current = |pointer: &str| draft.pointer(pointer);
+    let at = |before: Option<&Value>, after: Option<&Value>, key: &str| {
+        before.and_then(|node| node.get(key)) != after.and_then(|node| node.get(key))
+    };
+    let media_examples_changed = |before: Option<&Value>, after: Option<&Value>| {
+        let examples = |node: Option<&Value>| {
+            node.and_then(|node| node.get("content"))
+                .and_then(Value::as_object)
+                .into_iter()
+                .flatten()
+                .filter_map(|(kind, value)| value.get("examples").map(|examples| (kind.clone(), examples.clone())))
+                .collect::<Vec<_>>()
+        };
+        examples(before) != examples(after)
+    };
+    let extensions = |node: Option<&Value>| {
+        node.and_then(Value::as_object)
+            .into_iter()
+            .flatten()
+            .filter(|(key, _)| key.starts_with("x-"))
+            .map(|(key, value)| (key.clone(), value.clone()))
+            .collect::<Vec<_>>()
+    };
+    let header = if (
+        &before.summary,
+        &before.operation_id,
+        before.deprecated,
+        &before.description,
+    ) == (&docs.summary, &docs.operation_id, docs.deprecated, &docs.description)
+        && !at(previous(pointer), current(pointer), "callbacks")
+        && extensions(previous(pointer)) == extensions(current(pointer))
+    {
+        Mark::None
+    } else {
+        Mark::Changed
+    };
+    // By name and location; failing that by the row it is declared in, so renaming a parameter reads as a change
+    // to it, not as one removed and another added.
+    let mut matched = vec![false; before.parameters.len()];
+    let mut parameters: Vec<Mark> = docs
+        .parameters
+        .iter()
+        .map(|p| {
+            let old = before.parameters.iter().position(|old| same(old, p)).or_else(|| {
+                before
+                    .parameters
+                    .iter()
+                    .position(|old| old.pointer == p.pointer && !docs.parameters.iter().any(|q| same(old, q)))
+            });
+            old.map_or(Mark::New, |i| {
+                matched[i] = true;
+                let old = &before.parameters[i];
+                if at(previous(&old.pointer), current(&p.pointer), "examples") {
+                    Mark::Changed
+                } else {
+                    mark(Some(&bare(old.clone())), &bare(p.clone()))
+                }
+            })
+        })
+        .collect();
+    let gone: Vec<_> = before
+        .parameters
+        .iter()
+        .zip(&matched)
+        .filter(|(_, matched)| !**matched)
+        .map(|(old, _)| old.clone())
+        .collect();
+    parameters.extend(gone.iter().map(|_| Mark::Removed));
+    docs.parameters.extend(gone);
+    let bare_body = |mut b: RequestBodyDoc| {
+        b.pointer.clear();
+        b
+    };
+    let body = match (&before.request_body, &docs.request_body) {
+        (Some(old), Some(new)) if media_examples_changed(previous(&old.pointer), current(&new.pointer)) => {
+            Mark::Changed
+        }
+        (Some(old), Some(new)) => mark(Some(&bare_body(old.clone())), &bare_body(new.clone())),
+        (None, Some(_)) => Mark::New,
+        (Some(old), None) => {
+            docs.request_body = Some(old.clone());
+            Mark::Removed
+        }
+        (None, None) => Mark::None,
+    };
+    let bare_response = |mut r: ResponseDoc| {
+        r.pointer.clear();
+        r
+    };
+    let mut responses: Vec<Mark> = docs
+        .responses
+        .iter()
+        .map(|r| {
+            let old = before.responses.iter().find(|old| old.status == r.status);
+            if let Some(old) = old {
+                let previous = previous(&old.pointer);
+                let current = current(&r.pointer);
+                if at(previous, current, "headers")
+                    || at(previous, current, "links")
+                    || media_examples_changed(previous, current)
+                {
+                    return Mark::Changed;
+                }
+            }
+            mark(old.cloned().map(bare_response).as_ref(), &bare_response(r.clone()))
+        })
+        .collect();
+    let gone: Vec<_> = before
+        .responses
+        .iter()
+        .filter(|old| !docs.responses.iter().any(|r| r.status == old.status))
+        .cloned()
+        .collect();
+    responses.extend(gone.iter().map(|_| Mark::Removed));
+    docs.responses.extend(gone);
+    Some(OverlayDocs {
+        docs,
+        header,
+        parameters,
+        body,
+        responses,
     })
 }
 
@@ -1281,6 +1487,97 @@ pub fn readiness(project: &Project, folders: &[&Folder], request: &Request) -> V
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn contract(extra: &str) -> Value {
+        serde_json::from_str(&format!(
+            r#"{{"openapi":"3.1.0","info":{{"title":"t","version":"1"}},"paths":{{"/pets":{{
+                "parameters":[{{"name":"limit","in":"query","schema":{{"type":"integer"}}}}],
+                "get":{{"summary":"List","parameters":[{{"name":"tag","in":"query"}}],
+                "responses":{{"200":{{"description":"ok"}}}}{extra}}}}}}}}}"#
+        ))
+        .unwrap()
+    }
+
+    const GET: &str = "/paths/~1pets/get";
+
+    #[test]
+    fn docs_rows_carry_the_pointer_an_editor_names() {
+        let docs = operation_docs(&contract(""), GET).unwrap();
+        let pointers: Vec<_> = docs.parameters.iter().map(|p| p.pointer.as_str()).collect();
+        assert_eq!(
+            pointers,
+            ["/paths/~1pets/parameters/0", "/paths/~1pets/get/parameters/0"]
+        );
+        assert_eq!(docs.responses[0].pointer, "/paths/~1pets/get/responses/200");
+    }
+
+    #[test]
+    fn overlay_without_a_draft_marks_nothing() {
+        let document = contract("");
+        let overlay = operation_overlay(Some(&document), &document, GET).unwrap();
+        assert_eq!(overlay.header, Mark::None);
+        assert!(
+            overlay
+                .parameters
+                .iter()
+                .chain(&overlay.responses)
+                .all(|m| *m == Mark::None)
+        );
+        assert_eq!(operation_overlay(None, &document, GET).unwrap().header, Mark::None);
+    }
+
+    #[test]
+    fn overlay_marks_changed_new_and_removed_blocks() {
+        let applied = contract("");
+        let mut draft = applied.clone();
+        draft["paths"]["/pets"]["get"]["summary"] = "Browse".into();
+        draft["paths"]["/pets"]["get"]["parameters"] = serde_json::json!([{"name": "page", "in": "query"}]);
+        draft["paths"]["/pets"]["get"]["responses"]["404"] = serde_json::json!({"description": "none"});
+        draft["paths"]["/pets"]["get"]["responses"]["200"]["description"] = "fine".into();
+        let overlay = operation_overlay(Some(&applied), &draft, GET).unwrap();
+        assert_eq!(overlay.header, Mark::Changed);
+        let names: Vec<_> = overlay.docs.parameters.iter().map(|p| p.name.as_str()).collect();
+        // The path's `limit` is untouched; `page` took the row `tag` was in, so it reads as that parameter changed.
+        assert_eq!(names, ["limit", "page"]);
+        assert_eq!(overlay.parameters, [Mark::None, Mark::Changed]);
+        // A second parameter in the draft is new, and dropping one from the applied contract shows it removed.
+        draft["paths"]["/pets"]["get"]["parameters"] =
+            serde_json::json!([{"name": "tag", "in": "query"}, {"name": "extra", "in": "query"}]);
+        draft["paths"]["/pets"]["parameters"] = serde_json::json!([]);
+        let overlay = operation_overlay(Some(&applied), &draft, GET).unwrap();
+        let names: Vec<_> = overlay.docs.parameters.iter().map(|p| p.name.as_str()).collect();
+        assert_eq!(
+            (names, overlay.parameters),
+            (
+                ["tag", "extra", "limit"].to_vec(),
+                vec![Mark::None, Mark::New, Mark::Removed]
+            )
+        );
+        draft["paths"]["/pets"]["get"]["parameters"] = serde_json::json!([{"name": "page", "in": "query"}]);
+        draft["paths"]["/pets"]["parameters"] = applied["paths"]["/pets"]["parameters"].clone();
+        let overlay = operation_overlay(Some(&applied), &draft, GET).unwrap();
+        assert_eq!(overlay.responses, [Mark::Changed, Mark::New]);
+        assert_eq!(overlay.body, Mark::None);
+    }
+
+    #[test]
+    fn overlay_keeps_a_removed_body_and_flags_an_operation_only_in_the_draft() {
+        let applied = contract(r#","requestBody":{"content":{"application/json":{}}}"#);
+        let mut draft = applied.clone();
+        draft["paths"]["/pets"]["get"]
+            .as_object_mut()
+            .unwrap()
+            .remove("requestBody");
+        let overlay = operation_overlay(Some(&applied), &draft, GET).unwrap();
+        assert_eq!(
+            (overlay.body, overlay.docs.request_body.is_some()),
+            (Mark::Removed, true)
+        );
+        let empty = contract("");
+        draft["paths"]["/other"] = draft["paths"]["/pets"].clone();
+        let new = operation_overlay(Some(&empty), &draft, "/paths/~1other/get").unwrap();
+        assert_eq!(new.header, Mark::New);
+    }
 
     #[test]
     fn imports_yaml_operations_and_preserves_unknown_fields() {

@@ -34,12 +34,21 @@ struct SourcePath {
     source: PathSource,
 }
 
+struct DocsEdit {
+    project_id: String,
+    draft: Option<String>,
+    moves: Vec<(String, String)>,
+    draft_only: SharedString,
+}
+
 thread_local! {
     static DEBOUNCE: slint::Timer = slint::Timer::default();
     /// The key being renamed while the prompt is open.
     static RENAMING: RefCell<String> = RefCell::default();
     static FINDINGS: RefCell<Option<CheckedFindings>> = const { RefCell::new(None) };
     static SOURCE_PATH: RefCell<Option<SourcePath>> = const { RefCell::new(None) };
+    static DOC_EDIT: RefCell<Option<DocsEdit>> = const { RefCell::new(None) };
+    static DOC_DETAILS: RefCell<BTreeMap<(String, i32), Vec<SharedString>>> = const { RefCell::new(BTreeMap::new()) };
 }
 
 fn with_project<T>(c: &Ctx, f: impl FnOnce(&Project) -> T) -> Option<T> {
@@ -49,11 +58,33 @@ fn with_project<T>(c: &Ctx, f: impl FnOnce(&Project) -> T) -> Option<T> {
     Some(f(project))
 }
 
+fn begin_doc_edit(c: &Ctx, state: &ContractState) -> bool {
+    let snapshot = with_project(c, |project| DocsEdit {
+        project_id: project.id.clone(),
+        draft: project.openapi_draft.clone(),
+        moves: project.openapi_moves.clone(),
+        draft_only: state.get_draft_only_operation(),
+    });
+    let started = snapshot.is_some();
+    DOC_EDIT.with(|edit| edit.replace(snapshot));
+    started
+}
+
+fn close_doc_edit(state: &ContractState) -> Option<DocsEdit> {
+    state.set_detail_owner("".into());
+    state.set_editing("".into());
+    state.set_editing_row("".into());
+    close_fragment(state);
+    state.set_edit_error(0);
+    DOC_EDIT.with(|edit| edit.take())
+}
+
 pub fn focus_selection(ui: &Main, c: &Ctx) {
     let state = ui.global::<ContractState>();
     state.set_draft_only_operation("".into());
     state.set_all_problems(false);
     state.set_jump_offset(-1);
+    close_doc_edit(&state);
     sync_operation(ui, c);
     focus_operation(&state);
     refresh_scoped(ui);
@@ -146,9 +177,41 @@ pub fn load(ui: &Main, c: &Ctx) {
     }
     if state.get_view() == 1 {
         show_node(ui, c);
+    } else if state.get_view() == 0 && !state.get_operation_pointer().is_empty() {
+        // Docs edits through the same rows as Design did, so they must describe this operation.
+        focus_operation(&state);
+        show_node(ui, c);
     } else if state.get_view() == 2 {
         load_source(ui, c);
     }
+}
+
+/// The Docs page: the draft, each block marked against the applied contract. Held back while a block is open, or
+/// the row being typed in would be rebuilt and lose its caret; Done publishes it.
+fn publish_docs(ui: &Main, c: &Ctx) {
+    let state = ui.global::<ContractState>();
+    if state.get_view() != 0 || !state.get_editing().is_empty() {
+        return;
+    }
+    let draft_only = state.get_draft_only_operation();
+    let pointer = if draft_only.is_empty() {
+        state.get_operation_pointer()
+    } else {
+        draft_only
+    };
+    with_project(c, |project| {
+        let draft = project
+            .openapi_draft
+            .as_deref()
+            .and_then(|text| contract::parse(text).ok())
+            .map(|(document, _)| document);
+        crate::openapi_docs_view::publish(
+            ui,
+            project.openapi.as_ref(),
+            draft.as_ref(),
+            Some(pointer.as_str()).filter(|pointer| !pointer.is_empty()),
+        );
+    });
 }
 
 fn path_item(pointer: &str) -> Option<&str> {
@@ -998,6 +1061,7 @@ fn show_node(ui: &Main, c: &Ctx) {
     };
     state.set_rows(ModelRc::new(VecModel::from(rows)));
     show_endpoint_node(&state, document.as_ref(), &pointer, endpoint);
+    publish_docs(ui, c);
 }
 
 fn show_endpoint_node(
@@ -1144,6 +1208,7 @@ fn media_rows(media: Vec<operation_page::Media>) -> Vec<MediaRow> {
 
 fn publish_page(state: &ContractState, document: &Value, operation: &openapi::Operation<'_>) {
     let page = operation_page::page(document, operation);
+    publish_details(state, document, &operation.pointer, &page);
     if !within_pointer(&state.get_open_key(), &operation.pointer) {
         close_fragment(state);
     }
@@ -1184,17 +1249,50 @@ fn publish_page(state: &ContractState, document: &Value, operation: &openapi::Op
     if let Some(model) = sync(state.get_body_media(), media_rows(body.media)) {
         state.set_body_media(model);
     }
-    // A response row holds its own media model, which never compares equal: rows are replaced, not diffed.
+    let mut shared_responses: Vec<_> = operation_page::shared_responses(document).collect();
+    shared_responses.sort_unstable_by_key(|(name, _)| *name);
+    let shared_names: ModelRc<SharedString> = ModelRc::new(VecModel::from(
+        shared_responses
+            .iter()
+            .map(|(name, _)| SharedString::from(*name))
+            .collect::<Vec<_>>(),
+    ));
+    // Compare the contents of the nested models to keep the open row and its focus in place.
     let responses = page
         .responses
         .into_iter()
-        .map(|r| ResponseRow {
-            pointer: r.pointer.into(),
-            status: r.status.into(),
-            description: r.description.into(),
-            reference: r.reference.into(),
-            reference_pointer: r.reference_pointer.into(),
-            media: ModelRc::new(VecModel::from(media_rows(r.media))),
+        .map(|r| {
+            let (reference_options, reference_index) = if r.reference.is_empty() || shared_responses.is_empty() {
+                (ModelRc::default(), -1)
+            } else if let Some(index) = shared_responses
+                .iter()
+                .position(|(_, reference)| *reference == r.reference)
+            {
+                (shared_names.clone(), index as i32)
+            } else {
+                // Keep an existing reference outside the catalog selected until the user chooses a replacement.
+                let names = std::iter::once(r.reference.as_str().into())
+                    .chain(shared_responses.iter().map(|(name, reference)| {
+                        // A relative reference can have the same spelling as a component name.
+                        if *name == r.reference {
+                            reference.as_str().into()
+                        } else {
+                            (*name).into()
+                        }
+                    }))
+                    .collect::<Vec<_>>();
+                (ModelRc::new(VecModel::from(names)), 0)
+            };
+            ResponseRow {
+                pointer: r.pointer.into(),
+                status: r.status.into(),
+                description: r.description.into(),
+                reference: r.reference.into(),
+                reference_pointer: r.reference_pointer.into(),
+                reference_options,
+                reference_index,
+                media: ModelRc::new(VecModel::from(media_rows(r.media))),
+            }
         })
         .collect::<Vec<_>>();
     let current = state.get_op_responses();
@@ -1208,6 +1306,8 @@ fn publish_page(state: &ContractState, document: &Value, operation: &openapi::Op
                     && old.description == row.description
                     && old.reference == row.reference
                     && old.reference_pointer == row.reference_pointer
+                    && old.reference_index == row.reference_index
+                    && old.reference_options.iter().eq(row.reference_options.iter())
                     && old.media.iter().eq(row.media.iter())
             });
             if !same {
@@ -1216,6 +1316,58 @@ fn publish_page(state: &ContractState, document: &Value, operation: &openapi::Op
         }
     } else {
         state.set_op_responses(ModelRc::new(VecModel::from(responses)));
+    }
+}
+
+fn publish_details(state: &ContractState, document: &Value, operation: &str, page: &operation_page::Page) {
+    use operation_page::{CALLBACKS, DESCRIPTION, EXAMPLES, EXTENSIONS, HEADERS, LINKS};
+    let mut details = BTreeMap::new();
+    let mut add = |owner: &str, kinds: &[i32]| {
+        let Some(node) = document
+            .pointer(owner)
+            .filter(|node| node.is_object() && node.get("$ref").is_none())
+        else {
+            return;
+        };
+        for &kind in kinds {
+            let names = operation_page::entries(node, kind)
+                .into_iter()
+                .flat_map(|entries| entries.keys())
+                .filter(|name| kind != EXTENSIONS || name.starts_with("x-"))
+                .map(|name| name.as_str().into())
+                .collect();
+            details.insert((owner.to_owned(), kind), names);
+        }
+    };
+    add(operation, &[CALLBACKS, EXTENSIONS]);
+    for p in &page.params {
+        add(&p.pointer, &[DESCRIPTION, EXAMPLES]);
+    }
+    if let Some(body) = &page.body {
+        add(&body.pointer, &[DESCRIPTION]);
+        if body.reference.is_empty() {
+            for media in &body.media {
+                add(&media.pointer, &[EXAMPLES]);
+            }
+        }
+    }
+    for response in &page.responses {
+        add(&response.pointer, &[HEADERS, LINKS]);
+        if response.reference.is_empty() {
+            for media in &response.media {
+                add(&media.pointer, &[EXAMPLES]);
+            }
+        }
+    }
+    let updated = DOC_DETAILS.with(|stored| {
+        if *stored.borrow() == details {
+            return false;
+        }
+        stored.replace(details);
+        true
+    });
+    if updated {
+        state.set_detail_revision(state.get_detail_revision().wrapping_add(1));
     }
 }
 
@@ -1325,6 +1477,12 @@ fn go(ui: &Main, c: &Ctx, pointer: &str) {
     }
     state.set_pointer(pointer.into());
     state.set_edit_error(0);
+    // The operation itself is read and edited in Docs; anything else it points to (a shared definition, a section of
+    // the document) and every field of the raw tree is Design's.
+    let operation = state.get_operation_pointer();
+    let in_docs = !operation.is_empty() && !state.get_all_fields() && within_pointer(pointer, &operation);
+    close_doc_edit(&state);
+    state.set_view(if in_docs { 0 } else { 1 });
     show_node(ui, c);
 }
 
@@ -1470,6 +1628,8 @@ fn apply(ui: &Main, c: &Ctx, unbind: bool) {
     if state.get_view() == 2 && state.get_source_rejected() {
         return;
     }
+    // Block pointers may move with Apply, and an open editor would hold a stale one.
+    close_doc_edit(&state);
     flush(ui, c);
     sync_operation(ui, c);
     let outcome = {
@@ -1548,6 +1708,9 @@ pub fn wire(ui: &Main, c: &Ctx) {
     on!(on_open, |ui, c, view| {
         flush(&ui, c);
         let state = ui.global::<ContractState>();
+        if view != state.get_view() {
+            close_doc_edit(&state);
+        }
         if state.get_view() == 2 && view != 2 {
             state.set_jump_offset(-1);
         }
@@ -1584,6 +1747,12 @@ pub fn wire(ui: &Main, c: &Ctx) {
         })
         .flatten();
         if let Some(endpoint) = endpoint {
+            let state = ui.global::<ContractState>();
+            if state.get_operation_pointer().is_empty() {
+                state.set_view(0);
+                state.set_all_fields(false);
+            }
+            close_doc_edit(&state);
             select_draft_operation(&ui, c, &endpoint);
             show_node(&ui, c);
         }
@@ -1633,6 +1802,11 @@ pub fn wire(ui: &Main, c: &Ctx) {
         if to != current.as_str() && change(&ui, c, |project| contract::edit(project, &from, Edit::Rename(key))) {
             if !state.get_draft_only_operation().is_empty() {
                 state.set_draft_only_operation(to.as_str().into());
+            }
+            // Blocks are named by the operation's pointer, which just moved: the open one moves with it.
+            let editing = state.get_editing();
+            if let Some(block) = editing.strip_prefix(current.as_str()) {
+                state.set_editing(format!("{to}{block}").into());
             }
             sync_operation(&ui, c);
             state.set_pointer(to.into());
@@ -1839,6 +2013,7 @@ pub fn wire(ui: &Main, c: &Ctx) {
     });
     on!(on_apply, |ui, c, unbind| { apply(&ui, c, unbind) });
     on!(on_discard, |ui, c| {
+        close_doc_edit(&ui.global::<ContractState>());
         change(&ui, c, |p| {
             contract::discard(p);
             Ok(())
@@ -1945,6 +2120,43 @@ pub fn wire(ui: &Main, c: &Ctx) {
             close_fragment(&state);
         }
         if renamed {
+            // The block being edited moved with its name.
+            if state.get_editing() == pointer {
+                state.set_editing(format!("{parent}/{}", contract::escape(&status)).into());
+            }
+            show_node(&ui, c);
+        }
+    });
+    on!(on_page_set_response_reference, |ui, c, row, name| {
+        let state = ui.global::<ContractState>();
+        let pointer = state.get_editing();
+        let responses = format!("{}/responses/", state.get_operation_pointer());
+        if state.get_view() != 0
+            || row != state.get_editing_row()
+            || !pointer
+                .strip_prefix(&responses)
+                .is_some_and(|key| !key.is_empty() && !key.contains('/'))
+        {
+            return;
+        }
+        let field = format!("{pointer}/$ref");
+        let reference = with_project(c, |project| {
+            let (document, _) = contract::parse(&contract::text(project)).ok()?;
+            let current = document.pointer(&field)?.as_str()?;
+            if current.is_empty() || current == name.as_str() {
+                return None;
+            }
+            operation_page::shared_responses(&document)
+                .find(|(candidate, reference)| *candidate == name.as_str() || reference == name.as_str())
+                .map(|(_, reference)| reference)
+                .filter(|reference| reference != current)
+        })
+        .flatten();
+        if let Some(reference) = reference
+            && change(&ui, c, |project| {
+                contract::edit(project, &field, Edit::Set(json!(reference)))
+            })
+        {
             show_node(&ui, c);
         }
     });
@@ -1970,8 +2182,10 @@ pub fn wire(ui: &Main, c: &Ctx) {
         }
     });
     on!(on_page_remove, |ui, c, pointer| {
-        // Removing an item moves the ones after it, so the open editor (named by pointer) closes first.
-        close_fragment(&ui.global::<ContractState>());
+        // Removing an item moves the ones after it, so the open editors (named by pointer) close first; the page is
+        // published again by show_node once nothing is open.
+        let state = ui.global::<ContractState>();
+        close_doc_edit(&state);
         if change(&ui, c, |project| contract::edit(project, &pointer, Edit::Remove)) {
             show_node(&ui, c);
         }
@@ -2020,6 +2234,165 @@ pub fn wire(ui: &Main, c: &Ctx) {
     });
     on!(on_page_close, |ui, _c| {
         close_fragment(&ui.global::<ContractState>())
+    });
+    state.on_detail_available(|owner, kind, _| DOC_DETAILS.with(|d| d.borrow().contains_key(&(owner.into(), kind))));
+    state.on_response_examples_editable(|owner, _| {
+        let prefix = format!("{owner}/content/");
+        DOC_DETAILS.with(|stored| {
+            stored
+                .borrow()
+                .range((prefix.clone(), operation_page::EXAMPLES)..)
+                .take_while(|((pointer, _), _)| pointer.starts_with(&prefix))
+                .any(|((_, kind), _)| *kind == operation_page::EXAMPLES)
+        })
+    });
+    state.on_detail_names(|owner, kind, _| {
+        let names = DOC_DETAILS.with(|d| d.borrow().get(&(owner.into(), kind)).cloned().unwrap_or_default());
+        ModelRc::new(VecModel::from(names))
+    });
+    on!(on_detail_open, |ui, c, owner, kind, name| {
+        let state = ui.global::<ContractState>();
+        if state.get_view() != 0 || !state.invoke_detail_available(owner.clone(), kind, state.get_detail_revision()) {
+            return;
+        }
+        let text = with_project(c, |project| {
+            let (doc, _) = contract::parse(&contract::text(project)).ok()?;
+            let node = doc.pointer(&owner)?;
+            if kind == operation_page::DESCRIPTION {
+                Some(node.get("description").and_then(Value::as_str).unwrap_or("").into())
+            } else if name.is_empty() {
+                Some(
+                    if kind == operation_page::EXAMPLES {
+                        "{\n  \"value\": null\n}"
+                    } else {
+                        "{}"
+                    }
+                    .into(),
+                )
+            } else {
+                serde_json::to_string_pretty(operation_page::entries(node, kind)?.get(name.as_str())?).ok()
+            }
+        })
+        .flatten();
+        if let Some(text) = text {
+            state.set_detail_name(name);
+            state.set_detail_kind(kind);
+            state.set_detail_text(text.into());
+            state.set_detail_error(0);
+            state.set_detail_owner(owner);
+        }
+    });
+    on!(on_detail_close, |ui, _c| {
+        ui.global::<ContractState>().set_detail_owner("".into());
+    });
+    on!(on_detail_save, |ui, c, name, text, remove| {
+        let state = ui.global::<ContractState>();
+        let owner = state.get_detail_owner();
+        let kind = state.get_detail_kind();
+        if owner.is_empty() || !state.invoke_detail_available(owner.clone(), kind, state.get_detail_revision()) {
+            return;
+        }
+        let old = state.get_detail_name();
+        let next = with_project(c, |project| {
+            let (doc, _) = contract::parse(&contract::text(project)).map_err(|_| 4)?;
+            let node = doc.pointer(&owner).filter(|node| node.get("$ref").is_none()).ok_or(4)?;
+            operation_page::edit_detail(node, kind, &old, &name, &text, remove)
+                .map(|next| (next != *node).then_some(next))
+        })
+        .unwrap_or(Err(4));
+        match next {
+            Ok(Some(next)) => {
+                if change(&ui, c, |project| contract::edit(project, &owner, Edit::Set(next))) {
+                    state.set_detail_owner("".into());
+                    show_node(&ui, c);
+                } else {
+                    state.set_detail_error(4);
+                }
+            }
+            Ok(None) => state.set_detail_owner("".into()),
+            Err(error) => state.set_detail_error(error),
+        }
+    });
+    on!(on_edit_block, |ui, c, pointer| {
+        let state = ui.global::<ContractState>();
+        if pointer != state.get_editing() && !pointer.is_empty() {
+            if close_doc_edit(&state).is_some() {
+                publish_docs(&ui, c);
+            }
+            if begin_doc_edit(c, &state) {
+                state.set_editing_row(pointer.clone());
+                state.set_editing(pointer);
+            }
+        }
+    });
+    on!(on_edit_done, |ui, c| {
+        let state = ui.global::<ContractState>();
+        close_doc_edit(&state);
+        publish_docs(&ui, c);
+    });
+    on!(on_edit_cancel, |ui, c| {
+        let state = ui.global::<ContractState>();
+        if let Some(saved) = close_doc_edit(&state) {
+            let current = with_project(c, |p| p.id == saved.project_id);
+            if current == Some(true) {
+                state.set_draft_only_operation(saved.draft_only);
+                change(&ui, c, |project| {
+                    project.openapi_draft = saved.draft;
+                    project.openapi_moves = saved.moves;
+                    Ok(())
+                });
+            }
+        }
+        sync_operation(&ui, c);
+        focus_operation(&state);
+        refresh_scoped(&ui);
+        show_node(&ui, c);
+    });
+    on!(on_add_block, |ui, c, kind, location| {
+        let state = ui.global::<ContractState>();
+        let operation = state.get_operation_pointer().to_string();
+        let found = with_project(c, |project| {
+            let (doc, _) = contract::parse(&contract::text(project)).ok()?;
+            Some(match kind {
+                0 => {
+                    let count = doc
+                        .pointer(&format!("{operation}/parameters"))
+                        .and_then(Value::as_array)
+                        .map_or(0, Vec::len);
+                    format!("{operation}/parameters/{count}")
+                }
+                1 => format!(
+                    "{operation}/responses/{}",
+                    operation_page::next_status(doc.pointer(&format!("{operation}/responses")))?
+                ),
+                _ => {
+                    let pointer = format!("{operation}/requestBody");
+                    if doc.pointer(&pointer).is_some() {
+                        return None;
+                    }
+                    pointer
+                }
+            })
+        })
+        .flatten();
+        let Some(pointer) = found else { return };
+        // Added with nothing open so the page shows the new row; only then is it opened.
+        close_doc_edit(&state);
+        if !begin_doc_edit(c, &state) {
+            return;
+        }
+        match kind {
+            0 => state.invoke_page_add_parameter(location),
+            1 => state.invoke_page_add_response(),
+            _ => state.invoke_page_add_body(),
+        }
+        if contract::parse(&state.get_text()).is_ok_and(|(doc, _)| doc.pointer(&pointer).is_some()) {
+            state.set_editing_row(pointer.as_str().into());
+            state.set_editing(pointer.into());
+        } else {
+            close_doc_edit(&state);
+            publish_docs(&ui, c);
+        }
     });
     on!(on_up, |ui, c| {
         let state = ui.global::<ContractState>();

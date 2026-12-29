@@ -16,6 +16,13 @@ pub fn contract(ui: &Main, page: &str, mode: u8) {
     let state = ui.global::<crate::ContractState>();
     let step = ui.global::<crate::StepState>();
     match page {
+        "docs-details-expanded" => {
+            ui.set_operation_response_expanded(match mode {
+                1 => 1,
+                2 => 0,
+                _ => -1,
+            });
+        }
         "unbound" => {}
         // Empty: no operation has the request's method. Single and many: a review that can be confirmed.
         "attach" => step.invoke_open(1),
@@ -32,24 +39,45 @@ pub fn contract(ui: &Main, page: &str, mode: u8) {
             step.set_index(i32::from(mode == 2));
             step.invoke_changed();
         }
-        // The operation as one page: empty has nothing in it, single one parameter and two responses, many everything.
-        "design" => {
-            state.set_pointer("/paths/~1pets~1{petId}/get".into());
-            state.invoke_open(1);
-        }
-        // A schema open under its parameter, in place.
-        "design-schema" => {
-            state.set_pointer("/paths/~1pets~1{petId}/get".into());
-            state.invoke_open(1);
+        // The summary and description of the operation open for editing, above the read-only rest. Empty has nothing
+        // documented, single one parameter and two responses, many everything.
+        "docs-edit-header" => state.invoke_edit_block("/paths/~1pets~1{petId}/get".into()),
+        "docs-edit-response-reference" => state.invoke_edit_block("/paths/~1pets~1{petId}/get/responses/400".into()),
+        "docs-edit-entry" => state.invoke_detail_open(
+            "/paths/~1pets~1{petId}/get".into(),
+            crate::operation_page::CALLBACKS,
+            if mode == 0 { "" } else { "catalogUpdated" }.into(),
+        ),
+        // One parameter open for editing with its schema under it; the others stay as they read.
+        "docs-edit-param" => {
             let parameter = "/paths/~1pets~1{petId}/get/parameters/0";
+            state.invoke_edit_block(parameter.into());
             state.invoke_page_open(parameter.into(), format!("{parameter}/schema").into(), "schema".into());
         }
-        // The confirmation before an operation leaves the draft.
-        "design-remove" => {
-            state.set_pointer("/paths/~1pets~1{petId}/get".into());
-            state.invoke_open(1);
-            state.invoke_ask_remove();
+        // Edits that make the draft differ from what is applied: a changed header, a new response, a removed parameter.
+        // Empty has no parameter to remove.
+        "docs-overlay" => {
+            let operation = "/paths/~1pets~1{petId}/get";
+            state.invoke_page_set(operation.into(), "summary".into(), "Fetch a pet".into());
+            state.invoke_page_add_response();
+            state.invoke_page_set(
+                format!("{operation}/responses/200").into(),
+                "description".into(),
+                "Found".into(),
+            );
+            if mode != 0 {
+                state.invoke_page_remove(format!("{operation}/parameters/0").into());
+            }
         }
+        // An operation that only the draft has: it reads like any other, marked new, with Try and New case unavailable.
+        "docs-draft-only" => {
+            state.set_pointer("/paths".into());
+            state.invoke_open(1);
+            state.invoke_add_endpoint("/pets/{petId}/photos".into(), 0);
+            state.invoke_open(0);
+        }
+        // The confirmation before an operation leaves the draft.
+        "design-remove" => state.invoke_ask_remove(),
         // The pages above the operations; the way back to the operation shows at the top.
         "design-project" => {
             state.set_pointer(["/components", "/info", "/servers"][mode as usize % 3].into());
@@ -278,8 +306,14 @@ pub fn workspace(mode: usize) -> Workspace {
     let mut ws = Workspace::new(projects(mode));
     let page = std::env::var("FASTAPICLIENT_PAGE").unwrap_or_default();
     let contract_page = [
-        "design",
-        "design-schema",
+        "docs-edit-header",
+        "docs-edit-response-reference",
+        "docs-details",
+        "docs-details-expanded",
+        "docs-edit-entry",
+        "docs-edit-param",
+        "docs-overlay",
+        "docs-draft-only",
         "design-project",
         "design-remove",
         "source",
@@ -381,7 +415,47 @@ pub fn workspace(mode: usize) -> Workspace {
                 });
             }
         }
-        if matches!(page.as_str(), "design" | "design-schema") && mode == 2 {
+        if matches!(
+            page.as_str(),
+            "docs-details" | "docs-details-expanded" | "docs-edit-entry"
+        ) && mode != 0
+        {
+            let get = &mut document["paths"]["/pets/{petId}"]["get"];
+            get["description"] = "Look up a pet by its catalog ID.".into();
+            get["parameters"][0]["description"] = "The ID from the pet catalog.".into();
+            get["callbacks"] = serde_json::json!({"catalogUpdated": {"{$request.body#/callbackUrl}": {
+                "post": {"requestBody":{"content":{"application/json":{"schema":{"type":"object"}}}},
+                         "responses":{"204":{"description":"Acknowledged"}}}
+            }}});
+            if page != "docs-edit-entry" {
+                get["responses"]["200"]["content"] = if mode == 2 {
+                    serde_json::json!({
+                        "application/json": {
+                            "schema": {"type": "object"},
+                            "examples": {"withOwner": {"summary": "With owner", "value": {"id": 42, "owner": "Ana"}}}
+                        },
+                        "text/plain": {"example": "Milo"}
+                    })
+                } else {
+                    serde_json::json!({"application/json": {"schema": {"type": "object"}}})
+                };
+                get["responses"]["404"]["content"] =
+                    serde_json::json!({"application/json": {"example": {"message": "No matching pet"}}});
+            }
+            if mode == 2 {
+                get["parameters"][0].as_object_mut().unwrap().remove("example");
+                get["parameters"][0]["examples"] =
+                    serde_json::json!({"arrival": {"value": "p-109"}, "adopted": {"value": "p-423"}});
+                get["requestBody"] = serde_json::json!({"description": "Optional filter settings.", "content":{
+                    "application/json":{"examples":{"withOwner":{"value":{"includeOwner":true}}}}
+                }});
+                get["responses"]["200"]["headers"] =
+                    serde_json::json!({"X-Catalog-Revision":{"schema":{"type":"string"}}});
+                get["responses"]["200"]["links"] = serde_json::json!({"owner":{"operationId":"getOwner"}});
+                get["x-catalog"] = serde_json::json!({"visibility":"public"});
+            }
+        }
+        if matches!(page.as_str(), "docs-edit-header" | "docs-edit-param" | "docs-overlay") && mode == 2 {
             document["components"] = serde_json::json!({"parameters": {"Trace": {"name": "trace", "in": "header", "schema": {"type": "string"}}}});
             document["paths"]["/pets/{petId}"]["parameters"] =
                 serde_json::json!([{"name": "tenant", "in": "header", "schema": {"type": "string"}}]);
@@ -395,6 +469,24 @@ pub fn workspace(mode: usize) -> Workspace {
                 "application/xml": {}
             }});
             get["responses"]["default"] = serde_json::json!({"$ref": "#/components/responses/Error"});
+        }
+        if page == "docs-edit-response-reference" {
+            document["paths"]["/pets/{petId}"]["get"] = serde_json::json!({
+                "summary": "Get pet",
+                "responses": {
+                    "200": {"description": "The pet record."},
+                    "400": {"$ref": if mode == 2 { "https://example.test/responses.json#/InvalidInput" }
+                        else { "#/components/responses/BadRequest" }}
+                }
+            });
+            if mode != 0 {
+                document["components"]["responses"] = serde_json::json!({
+                    "BadRequest": {"description": "The query is invalid."},
+                    "InvalidInput": {"description": "A catalog ID is required.", "content": {
+                        "application/json": {"schema": {"type": "object"}, "example": {"message": "Missing catalog ID"}}
+                    }}
+                });
+            }
         }
         if page == "problems" && mode == 1 {
             document["paths"]["/pets/{petId}"]["get"]["operationId"] = "getPet".into();
@@ -518,9 +610,23 @@ pub fn workspace(mode: usize) -> Workspace {
             ws.select_project(0);
         } else if matches!(
             page.as_str(),
-            "openapi-docs" | "docs-draft" | "draft-try" | "authorize" | "source" | "source-find" | "problems"
-        ) || (matches!(page.as_str(), "design" | "design-schema") && mode == 2)
-            || mode == 0
+            "openapi-docs"
+                | "docs-draft"
+                | "docs-edit-header"
+                | "docs-edit-response-reference"
+                | "docs-details"
+                | "docs-details-expanded"
+                | "docs-edit-entry"
+                | "docs-edit-param"
+                | "docs-overlay"
+                | "docs-draft-only"
+                | "design-remove"
+                | "draft-try"
+                | "authorize"
+                | "source"
+                | "source-find"
+                | "problems"
+        ) || mode == 0
         {
             let index = openapi::operations(project.openapi.as_ref().unwrap())
                 .iter()

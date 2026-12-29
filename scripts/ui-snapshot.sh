@@ -13,7 +13,7 @@ cd "$(dirname "$0")/.."
 declare -A PAGES=([params]=0 [headers]=1 [body]=2 [auth]=3 [about]=about [menu]=menu [envs]=envs [export]=export [export-html]=export-html [import]=import [insomnia]=insomnia [openapi]=openapi [openapi-project]=openapi-project [openapi-docs]=openapi-docs [export-openapi]=export-openapi [manage]=manage [sendfile]=sendfile [vars]=vars [validation-json]=validation-json [validation-xml]=validation-xml [validation-dtd]=validation-dtd [payload-errors]=payload-errors [payload-lines]=payload-lines [payload-empty]=payload-empty [highlight-json]=highlight-json [highlight-xml]=highlight-xml [highlight-limit]=highlight-limit [response-raw]=response-raw [response-normal]=response-normal [response-find]=response-find [response-notice]=response-notice)
 MODES=${MODES:-"empty single many"}
 PAGES[filter]=filter
-for page in design design-schema design-project design-remove source source-find source-clean source-syntax source-errors reconcile docs-draft problems draft-try authorize try fill-body unbound attach promote delete-operation; do PAGES[$page]=$page; done
+for page in docs-edit-header docs-edit-param docs-details docs-edit-entry docs-overlay docs-draft-only design-project design-remove source source-find source-clean source-syntax source-errors reconcile docs-draft problems draft-try authorize try fill-body unbound attach promote delete-operation; do PAGES[$page]=$page; done
 PAGES[filter-none]=filter-none
 PAGES[prompt]=prompt
 PAGES[url-preview]=url-preview
@@ -34,6 +34,8 @@ PAGES[import-headers]=import-headers
 PAGES[validation-limit]=validation-limit
 PAGES[response-xml]=response-xml
 PAGES[sending]=sending
+PAGES[docs-details-expanded]=docs-details-expanded
+PAGES[docs-edit-response-reference]=docs-edit-response-reference
 OUT=${OUT:-target/ui-snapshots}
 DISPLAY_NUM=:99
 mkdir -p "$OUT"

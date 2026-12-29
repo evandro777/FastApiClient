@@ -8,6 +8,121 @@ pub const TYPES: [&str; 6] = ["string", "integer", "number", "boolean", "array",
 /// The statuses `Add response` offers, in order; `default` comes last.
 const STATUSES: [&str; 5] = ["200", "201", "400", "404", "500"];
 
+pub const DESCRIPTION: i32 = 0;
+pub const EXAMPLES: i32 = 1;
+pub const HEADERS: i32 = 2;
+pub const LINKS: i32 = 3;
+pub const CALLBACKS: i32 = 4;
+pub const EXTENSIONS: i32 = 5;
+
+fn collection(kind: i32) -> Option<&'static str> {
+    match kind {
+        EXAMPLES => Some("examples"),
+        HEADERS => Some("headers"),
+        LINKS => Some("links"),
+        CALLBACKS => Some("callbacks"),
+        _ => None,
+    }
+}
+
+pub fn entries(node: &Value, kind: i32) -> Option<&serde_json::Map<String, Value>> {
+    if kind == EXTENSIONS {
+        node.as_object()
+    } else {
+        node.get(collection(kind)?)?.as_object()
+    }
+}
+
+/// The dialog edits a copy until Done, so a failed rename or conversion cannot partially change the draft.
+pub fn edit_detail(node: &Value, kind: i32, old: &str, name: &str, text: &str, remove: bool) -> Result<Value, i32> {
+    let mut node = node.clone();
+    let object = node.as_object_mut().ok_or(4)?;
+    if kind == DESCRIPTION {
+        if text.is_empty() {
+            object.remove("description");
+        } else {
+            object.insert("description".into(), Value::String(text.into()));
+        }
+        return Ok(node);
+    }
+    let name = name.trim();
+    if kind == EXTENSIONS && ((!old.is_empty() && !old.starts_with("x-")) || (!remove && !name.starts_with("x-"))) {
+        return Err(3);
+    }
+    if !remove && name.is_empty() {
+        return Err(2);
+    }
+    let value = if remove {
+        None
+    } else {
+        if text.trim().is_empty() {
+            return Err(1);
+        }
+        let value = serde_json::from_str(text)
+            .or_else(|_| fastapiclient_core::contract::parse(text).map(|(value, _)| value))
+            .map_err(|_| 1)?;
+        if kind != EXTENSIONS && !value.is_object() {
+            return Err(4);
+        }
+        Some(value)
+    };
+    let example = if kind == EXAMPLES
+        && !remove
+        && object
+            .get("examples")
+            .is_none_or(|value| value.as_object().is_some_and(|map| map.is_empty()))
+    {
+        object.remove("example")
+    } else {
+        None
+    };
+    let key = collection(kind);
+    let entries = if let Some(key) = key {
+        object
+            .entry(key)
+            .or_insert_with(|| serde_json::json!({}))
+            .as_object_mut()
+            .ok_or(4)?
+    } else if kind == EXTENSIONS {
+        object
+    } else {
+        return Err(4);
+    };
+    if !old.is_empty() && !entries.contains_key(old) {
+        return Err(4);
+    }
+    if let Some(value) = value {
+        if entries
+            .keys()
+            .any(|key| key != old && (key == name || (kind == HEADERS && key.eq_ignore_ascii_case(name))))
+        {
+            return Err(2);
+        }
+        if !old.is_empty() && old != name {
+            entries.remove(old);
+        }
+        entries.insert(name.into(), value);
+        if let Some(example) = example {
+            let mut candidate = "default".to_owned();
+            for suffix in 2.. {
+                if !entries.contains_key(&candidate) {
+                    break;
+                }
+                candidate = format!("default{suffix}");
+            }
+            entries.insert(candidate, serde_json::json!({"value": example}));
+        }
+    } else if !old.is_empty() {
+        entries.remove(old);
+    }
+    if entries.is_empty()
+        && let Some(key) = key
+    {
+        node.as_object_mut().unwrap().remove(key);
+    }
+    Ok(node)
+}
+
 #[derive(Debug, Default, PartialEq)]
 pub struct Page {
     pub summary: String,
@@ -78,6 +193,18 @@ fn target(document: &Value, reference: &str) -> String {
         .filter(|path| document.pointer(path).is_some())
         .unwrap_or_default()
         .to_owned()
+}
+
+pub fn shared_responses(document: &Value) -> impl Iterator<Item = (&str, String)> {
+    document
+        .pointer("/components/responses")
+        .and_then(Value::as_object)
+        .into_iter()
+        .flatten()
+        .filter(|(_, response)| {
+            response.get("$ref").is_none() && response.get("description").is_some_and(Value::is_string)
+        })
+        .map(|(name, _)| (name.as_str(), format!("#/components/responses/{}", escape(name))))
 }
 
 fn media(owner: &str, value: &Value) -> Vec<Media> {

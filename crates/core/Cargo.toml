@@ -8,8 +8,8 @@ publish.workspace = true
 
 [dependencies]
 chrono = { version = "0.4", default-features = false, features = ["clock", "std"] }
-code-edit = { git = "https://github.com/evandro777/FastCodeEdit", tag = "v0.1.0" }
-fast-markdown-core = { path = "../../../FastMarkdown/crates/core" }
+code-edit = { git = "https://github.com/evandro777/FastCodeEdit", tag = "v0.1.2" }
+fast-markdown-core = { git = "https://github.com/evandro777/FastMarkdown", rev = "e2cf6d5fcc39409509a01f567f66b581106d080d" }
 enumset = "1"
 jsonschema = { version = "0.65", default-features = false, features = ["arbitrary-precision"] }
 pulldown-cmark = { version = "0.13", default-features = false, features = ["html"] }

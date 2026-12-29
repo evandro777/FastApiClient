@@ -52,6 +52,9 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
     creation(&ui, &c);
     contract_drafts(&ui, &c);
     operation_tabs(&ui, &c, events);
+    docs_editing(&ui, &c);
+    docs_detail_editing(&ui, &c);
+    docs_response_references(&ui, &c);
     openapi_workspace(&ui, &c, events);
     remote_follows_project(&ui, &c);
     case_values(&ui, &c);
@@ -709,6 +712,371 @@ fn contract_drafts(ui: &Main, c: &Ctx) {
     contract_view::check_rejects_stale_results(ui);
 }
 
+/// An operation is read and edited on the Docs page: a block opens in place, the page is held back while it is
+/// open, and Done shows the draft marked against the applied contract.
+fn docs_editing(ui: &Main, c: &Ctx) {
+    use slint::Model;
+    let document = serde_json::json!({
+        "openapi": "3.1.0",
+        "info": {"title": "Docs editing", "version": "1"},
+        "paths": {"/a": {"get": {
+            "summary": "List",
+            "parameters": [{"name": "q", "in": "query"}],
+            "responses": {"200": {"description": "OK"}}
+        }}}
+    });
+    let project = openapi::import(&document.to_string()).unwrap().0;
+    c.app.borrow_mut().ws = Workspace::new(vec![project]);
+    c.app.borrow_mut().ws.select_operation(0, 0);
+    refresh(ui, c, true);
+    let state = ui.global::<ContractState>();
+    let operation = "/paths/~1a/get";
+    let parameter = format!("{operation}/parameters/0");
+    assert_eq!(state.get_view(), 0);
+    assert_eq!(ui.get_operation_mark(), 0);
+    let row = |ui: &Main| ui.get_operation_parameters().row_data(0).unwrap();
+    assert_eq!(
+        (row(ui).name.as_str(), row(ui).pointer.as_str()),
+        ("q", parameter.as_str())
+    );
+
+    // Typing in an open block changes the draft, but the page is not rebuilt under the caret.
+    state.invoke_edit_block(parameter.as_str().into());
+    state.invoke_page_set(parameter.as_str().into(), "name".into(), "query".into());
+    assert!(state.get_draft());
+    assert_eq!(row(ui).name, "q");
+    assert_eq!(state.get_op_params().row_data(0).unwrap().name, "query");
+    state.invoke_edit_done();
+    assert_eq!(
+        (state.get_editing().as_str(), row(ui).name.as_str(), row(ui).mark),
+        ("", "query", 1)
+    );
+
+    state.invoke_edit_block(parameter.as_str().into());
+    state.invoke_page_set(parameter.as_str().into(), "name".into(), "discarded".into());
+    state.invoke_edit_cancel();
+    assert_eq!(state.get_op_params().row_data(0).unwrap().name, "query");
+
+    let accepted_draft = state.get_text();
+    let response = format!("{operation}/responses/200");
+    state.invoke_edit_block(response.as_str().into());
+    state.invoke_page_set_status(response.as_str().into(), "203".into());
+    assert_eq!(state.get_editing(), format!("{operation}/responses/203"));
+    assert_eq!(state.get_editing_row(), response);
+    state.invoke_edit_cancel();
+    assert_eq!(state.get_text(), accepted_draft);
+    assert_eq!(ui.get_operation_responses().row_data(0).unwrap().status, "200");
+
+    state.invoke_edit_block(format!("{operation}#route").into());
+    state.invoke_rename_endpoint("/renamed".into(), false);
+    assert_eq!(state.get_operation_route(), "/renamed");
+    assert!(!c.app.borrow().ws.projects[0].openapi_moves.is_empty());
+    state.invoke_edit_cancel();
+    assert_eq!(state.get_text(), accepted_draft);
+    assert_eq!(state.get_operation_pointer(), operation);
+    assert_eq!(ui.get_operation_path(), "/a");
+    assert!(c.app.borrow().ws.projects[0].openapi_moves.is_empty());
+
+    ui.set_fold_parameters(true);
+    state.invoke_add_block(0, 1);
+    assert!(!ui.get_fold_parameters());
+    assert_eq!(state.get_editing(), format!("{operation}/parameters/1"));
+    state.invoke_edit_cancel();
+    assert_eq!(ui.get_operation_parameters().row_count(), 1);
+
+    ui.set_fold_body(true);
+    state.invoke_add_block(2, 0);
+    assert!(!ui.get_fold_body());
+    assert_eq!(state.get_editing(), format!("{operation}/requestBody"));
+    state.invoke_edit_cancel();
+    assert!(!ui.get_operation_has_body());
+
+    // A new response opens even when folded, and Cancel removes it after a status rename.
+    ui.set_fold_responses(true);
+    state.invoke_add_block(1, 0);
+    assert!(!ui.get_fold_responses());
+    let responses = ui.get_operation_responses();
+    assert_eq!(responses.row_count(), 2);
+    let added = responses.row_data(1).unwrap();
+    assert_eq!((added.mark, state.get_editing().as_str()), (2, added.pointer.as_str()));
+    state.invoke_page_set_status(added.pointer.clone(), "202".into());
+    assert_eq!(state.get_editing(), format!("{operation}/responses/202"));
+    state.invoke_edit_cancel();
+    assert_eq!(
+        (state.get_editing().as_str(), ui.get_operation_responses().row_count()),
+        ("", 1)
+    );
+    assert_eq!(state.get_text(), accepted_draft);
+
+    // A parameter added to the draft and one removed from it both show; the removed one cannot be edited.
+    state.invoke_page_remove(parameter.as_str().into());
+    let marks: Vec<_> = ui.get_operation_parameters().iter().map(|p| p.mark).collect();
+    assert_eq!(marks, [3]);
+
+    // The operation is Docs; what it points to, and the raw tree, are Design.
+    state.invoke_go("/info".into());
+    assert_eq!(state.get_view(), 1);
+    state.invoke_go(operation.into());
+    assert_eq!(state.get_view(), 0);
+    state.invoke_discard();
+    assert_eq!(
+        (ui.get_operation_parameters().row_count(), ui.get_operation_mark()),
+        (1, 0)
+    );
+}
+
+fn docs_detail_editing(ui: &Main, c: &Ctx) {
+    use operation_page::{CALLBACKS, DESCRIPTION, EXAMPLES, EXTENSIONS, HEADERS, LINKS};
+    use slint::Model;
+    let document = serde_json::json!({
+        "openapi": "3.1.0", "info": {"title": "Details", "version": "1"},
+        "paths": {"/details": {"post": {
+            "parameters": [{"name": "q", "in": "query", "example": "saved"}],
+            "requestBody": {"content": {"application/json": {}}},
+            "responses": {"200": {"description": "OK", "content": {"application/json": {}}},
+                          "404": {"$ref": "#/components/responses/Missing"}}
+        }}},
+        "components": {"responses": {"Missing": {"description": "Not found"}}}
+    });
+    let project = openapi::import(&document.to_string()).unwrap().0;
+    c.app.borrow_mut().ws = Workspace::new(vec![project]);
+    c.app.borrow_mut().ws.select_operation(0, 0);
+    refresh(ui, c, true);
+    let state = ui.global::<ContractState>();
+    let operation = "/paths/~1details/post";
+    let parameter = format!("{operation}/parameters/0");
+    let body = format!("{operation}/requestBody");
+    let response = format!("{operation}/responses/200");
+    let property = |pointer: &str| {
+        let doc = fastapiclient_core::contract::parse(&state.get_text()).unwrap().0;
+        doc.pointer(pointer).cloned()
+    };
+
+    let revision = state.get_detail_revision();
+    assert!(state.invoke_response_examples_editable(response.as_str().into(), revision));
+    assert!(!state.invoke_response_examples_editable(format!("{operation}/responses/404").into(), revision));
+
+    let original = state.get_text();
+    state.invoke_detail_open(parameter.as_str().into(), DESCRIPTION, "".into());
+    state.invoke_detail_close();
+    assert_eq!(state.get_text(), original);
+    for owner in [&parameter, &body] {
+        state.invoke_detail_open(owner.as_str().into(), DESCRIPTION, "".into());
+        state.invoke_detail_save("".into(), "Details\nwith Markdown".into(), false);
+        assert_eq!(
+            property(&format!("{owner}/description")).unwrap(),
+            "Details\nwith Markdown"
+        );
+    }
+
+    state.invoke_edit_block(parameter.as_str().into());
+    state.invoke_detail_open(parameter.as_str().into(), EXAMPLES, "".into());
+    state.invoke_detail_save("default".into(), "value: new".into(), false);
+    assert_eq!(
+        property(&format!("{parameter}/examples/default2/value")).unwrap(),
+        "saved"
+    );
+    assert!(property(&format!("{parameter}/example")).is_none());
+    state.invoke_edit_cancel();
+    assert_eq!(property(&format!("{parameter}/example")).unwrap(), "saved");
+
+    let body_media = format!("{body}/content/application~1json");
+    let response_media = format!("{response}/content/application~1json");
+    for (owner, kind, group, first, renamed, value) in [
+        (
+            parameter.as_str(),
+            EXAMPLES,
+            "examples/",
+            "sample/~",
+            "next",
+            r##"{"$ref":"#/components/examples/One"}"##,
+        ),
+        (
+            body_media.as_str(),
+            EXAMPLES,
+            "examples/",
+            "sample/~",
+            "next",
+            r#"{"value":false}"#,
+        ),
+        (
+            response_media.as_str(),
+            EXAMPLES,
+            "examples/",
+            "sample/~",
+            "next",
+            r#"{"value":null}"#,
+        ),
+        (
+            response.as_str(),
+            HEADERS,
+            "headers/",
+            "X-Trace",
+            "X-Request",
+            r#"{"schema":{"type":"string"}}"#,
+        ),
+        (
+            response.as_str(),
+            LINKS,
+            "links/",
+            "link/~",
+            "next",
+            r#"{"operationId":"next"}"#,
+        ),
+        (
+            operation,
+            CALLBACKS,
+            "callbacks/",
+            "hook/~",
+            "next",
+            r#"{"{$request.body#/url}":{}}"#,
+        ),
+        (operation, EXTENSIONS, "", "x-data/~", "x-next", "[1, false]"),
+    ] {
+        let before = state.get_text();
+        state.invoke_detail_open(owner.into(), kind, "".into());
+        assert_eq!(state.get_detail_owner(), owner);
+        state.invoke_detail_save(first.into(), "{[".into(), false);
+        assert_eq!(state.get_detail_error(), 1);
+        assert_eq!(state.get_text(), before);
+        state.invoke_detail_save(first.into(), value.into(), false);
+        assert!(state.get_detail_owner().is_empty());
+        let first_path = format!("{owner}/{group}{}", fastapiclient_core::contract::escape(first));
+        let original = property(&first_path).unwrap();
+        if kind == HEADERS {
+            assert_eq!(ui.get_operation_responses().row_data(0).unwrap().mark, 1);
+            state.invoke_detail_open(owner.into(), kind, "".into());
+            state.invoke_detail_save("x-trace".into(), "{}".into(), false);
+            assert_eq!(state.get_detail_error(), 2);
+            state.invoke_detail_close();
+        }
+        if kind == CALLBACKS || kind == EXTENSIONS {
+            assert_eq!(ui.get_operation_mark(), 1);
+        }
+        state.invoke_detail_open(owner.into(), kind, first.into());
+        state.invoke_detail_save(renamed.into(), value.into(), false);
+        assert!(property(&first_path).is_none());
+        let path = format!("{owner}/{group}{renamed}");
+        assert_eq!(property(&path), Some(original));
+        state.invoke_detail_open(owner.into(), kind, renamed.into());
+        state.invoke_detail_save("".into(), "".into(), true);
+        assert!(property(&path).is_none());
+    }
+    state.invoke_detail_open(format!("{operation}/responses/404").into(), LINKS, "".into());
+    assert!(state.get_detail_owner().is_empty());
+    assert_eq!(
+        property(&format!("{operation}/responses/404/$ref")).unwrap(),
+        "#/components/responses/Missing"
+    );
+    state.invoke_open(2);
+    assert!(state.get_source_text().contains("with Markdown"));
+}
+
+fn docs_response_references(ui: &Main, c: &Ctx) {
+    use fastapiclient_core::contract::{self, Edit};
+    let document = serde_json::json!({
+        "openapi": "3.1.0", "info": {"title": "Response references", "version": "1"},
+        "paths": {"/details": {"get": {"responses": {
+            "400": {"$ref": "#/components/responses/BadRequest", "x-note": "preserve"},
+            "404": {"$ref": "BadRequest"}
+        }}}},
+        "components": {"responses": {
+            "InvalidInput": {"description": "Invalid input", "content": {"application/json": {
+                "schema": {"type": "string"}, "example": "choose a value"
+            }}},
+            "Alias": {"$ref": "#/components/responses/BadRequest"},
+            "BadRequest": {"description": "Bad request"}
+        }}
+    });
+    let project = openapi::import(&document.to_string()).unwrap().0;
+    c.app.borrow_mut().ws = Workspace::new(vec![project]);
+    c.app.borrow_mut().ws.select_operation(0, 0);
+    refresh(ui, c, true);
+    let state = ui.global::<ContractState>();
+    let original = state.get_text();
+    let response: SharedString = "/paths/~1details/get/responses/400".into();
+    let renamed: SharedString = "/paths/~1details/get/responses/422".into();
+    let external: SharedString = "/paths/~1details/get/responses/404".into();
+    let target = "/components/responses/InvalidInput";
+    let row = |pointer: &SharedString| {
+        state
+            .get_op_responses()
+            .iter()
+            .find(|row| row.pointer == *pointer)
+            .unwrap()
+    };
+
+    let available = row(&response);
+    assert_eq!(available.reference_index, 0);
+    assert_eq!(
+        available.reference_options.iter().collect::<Vec<_>>(),
+        ["BadRequest", "InvalidInput"]
+    );
+    let unavailable = row(&external);
+    assert_eq!(unavailable.reference_index, 0);
+    assert_eq!(
+        unavailable.reference_options.row_data(0).unwrap(),
+        unavailable.reference
+    );
+    let replacement = unavailable.reference_options.row_data(1).unwrap();
+    assert_eq!(replacement, "#/components/responses/BadRequest");
+    state.invoke_edit_block(external.clone());
+    state.invoke_page_set_response_reference(external.clone(), replacement.clone());
+    assert_eq!(row(&external).reference, replacement);
+    state.invoke_edit_cancel();
+    assert_eq!(row(&external).reference, unavailable.reference);
+
+    state.invoke_edit_block(response.clone());
+    state.invoke_page_set_response_reference(external.clone(), "InvalidInput".into());
+    state.invoke_page_set_response_reference(response.clone(), "BadRequest".into());
+    assert_eq!(state.get_text(), original);
+    state.invoke_page_set_status(response.clone(), "422".into());
+    state.invoke_page_set_response_reference(response.clone(), "InvalidInput".into());
+    assert_eq!(state.get_editing(), renamed);
+    assert_eq!(row(&renamed).reference_pointer, target);
+    assert_eq!(row(&renamed).reference_index, 1);
+    state.invoke_edit_cancel();
+    assert_eq!(state.get_text(), original);
+    assert_eq!(row(&response).reference_index, 0);
+
+    state.invoke_edit_block(response.clone());
+    state.invoke_page_set_response_reference(response.clone(), "InvalidInput".into());
+    assert!(!ui.get_operation_responses().row_data(0).unwrap().has_examples);
+    state.invoke_edit_done();
+    let shown = ui.get_operation_responses().row_data(0).unwrap();
+    let media = shown.media.row_data(0).unwrap();
+    assert!(media.schema.row_count() > 0);
+    assert_eq!(media.examples.row_data(0).unwrap().value_text, "\"choose a value\"");
+    let (draft, _) = contract::parse(&state.get_text()).unwrap();
+    assert_eq!(draft.pointer(&format!("{response}/x-note")).unwrap(), "preserve");
+    assert_eq!(draft["components"], document["components"]);
+    assert_eq!(c.app.borrow().ws.projects[0].openapi.as_ref().unwrap(), &document);
+    state.invoke_go(row(&response).reference_pointer);
+    assert_eq!(state.get_view(), 1);
+    assert_eq!(state.get_pointer(), target);
+
+    state.invoke_go("/paths/~1details/get".into());
+    state.invoke_edit_block(external.clone());
+    contract::edit(
+        &mut c.app.borrow_mut().ws.projects[0],
+        "/components/responses",
+        Edit::Remove,
+    )
+    .unwrap();
+    state.invoke_page_set_response_reference(external.clone(), "InvalidInput".into());
+    assert_eq!(
+        contract::parse(&contract::text(&c.app.borrow().ws.projects[0]))
+            .unwrap()
+            .0
+            .pointer(&format!("{external}/$ref"))
+            .unwrap(),
+        &document["paths"]["/details"]["get"]["responses"]["404"]["$ref"]
+    );
+    state.invoke_edit_done();
+    state.invoke_open(0);
+    assert_eq!(row(&external).reference_options.row_count(), 0);
+}
+
 fn operation_tabs(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() + Send>>) {
     let document = serde_json::json!({
         "openapi": "3.1.0",
@@ -720,9 +1088,17 @@ fn operation_tabs(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() + Send>
     });
     let project = openapi::import(&document.to_string()).unwrap().0;
     c.app.borrow_mut().ws = Workspace::new(vec![project]);
-    c.app.borrow_mut().ws.select_operation(0, 0);
+    c.app.borrow_mut().ws.select_project(0);
     refresh(ui, c, true);
     let state = ui.global::<ContractState>();
+    state.invoke_open(1);
+    ui.invoke_select(0, -1, -1, 1);
+    assert_eq!(state.get_view(), 0);
+    assert_eq!(ui.get_operation_path(), "/b");
+    ui.invoke_select(0, -1, -1, -1);
+    state.invoke_open(1);
+    state.invoke_pick_endpoint(0);
+    assert_eq!(state.get_view(), 0);
     assert_eq!(ui.get_operation_path(), "/a/{id}");
     state.invoke_edit_operation();
     assert_eq!(state.get_view(), 1);
@@ -751,6 +1127,7 @@ fn operation_tabs(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() + Send>
     assert_eq!(state.get_text(), state.get_source_text());
     state.invoke_open(1);
     state.invoke_pick_endpoint(0);
+    assert_eq!(state.get_view(), 0);
     assert_eq!(state.get_operation_route(), "/a/{id}");
     assert_eq!(ui.get_operation_path(), "/a/{id}");
     state.invoke_source_root();
@@ -758,7 +1135,7 @@ fn operation_tabs(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() + Send>
     ui.invoke_select(0, -1, -1, 0);
     state.invoke_open(3);
     assert_eq!(state.get_operation_route(), "/a/{petId}");
-    assert_eq!(ui.get_operation_path(), "/a/{id}");
+    assert_eq!(ui.get_operation_path(), "/a/{petId}");
     let deadline = Instant::now() + Duration::from_secs(5);
     while state.get_status() == 3 || state.get_operation_checking() {
         assert!(Instant::now() < deadline, "operation validation");

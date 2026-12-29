@@ -1,6 +1,7 @@
 //! Adapts structured OpenAPI operation documentation to the read-only Slint view.
 
 use fastapiclient_core::openapi;
+use serde_json::Value;
 use slint::{ModelRc, VecModel};
 
 use crate::{DocExample, DocMedia, DocParameter, DocRequirement, DocResponse, DocSecurity, DocServer};
@@ -36,6 +37,7 @@ fn examples(items: &[openapi::ExampleDoc]) -> ModelRc<DocExample> {
             .iter()
             .map(|example| DocExample {
                 name: example.name.clone().into(),
+                key: example.key.as_deref().unwrap_or("").into(),
                 description: markdown(&example.description),
                 value: code(example.value.as_deref(), "json"),
                 value_text: example.value.clone().unwrap_or_default().into(),
@@ -48,11 +50,16 @@ fn examples(items: &[openapi::ExampleDoc]) -> ModelRc<DocExample> {
     )
 }
 
-pub(crate) fn media(items: &[openapi::MediaDoc]) -> ModelRc<DocMedia> {
+fn media(owner: &str, items: &[openapi::MediaDoc]) -> ModelRc<DocMedia> {
     model(
         items
             .iter()
             .map(|media| DocMedia {
+                pointer: format!(
+                    "{owner}/content/{}",
+                    fastapiclient_core::contract::escape(&media.media_type)
+                )
+                .into(),
                 media_type: media.media_type.clone().into(),
                 examples: examples(&media.examples),
                 has_examples: !media.examples.is_empty(),
@@ -63,11 +70,23 @@ pub(crate) fn media(items: &[openapi::MediaDoc]) -> ModelRc<DocMedia> {
     )
 }
 
-pub(crate) fn parameters(items: &[openapi::ParameterDoc]) -> ModelRc<DocParameter> {
+pub(crate) fn mark(mark: openapi::Mark) -> i32 {
+    match mark {
+        openapi::Mark::None => 0,
+        openapi::Mark::Changed => 1,
+        openapi::Mark::New => 2,
+        openapi::Mark::Removed => 3,
+    }
+}
+
+pub(crate) fn parameters(items: &[openapi::ParameterDoc], marks: &[openapi::Mark]) -> ModelRc<DocParameter> {
     model(
         items
             .iter()
-            .map(|parameter| DocParameter {
+            .enumerate()
+            .map(|(i, parameter)| DocParameter {
+                pointer: parameter.pointer.clone().into(),
+                mark: mark(marks.get(i).copied().unwrap_or_default()),
                 name: parameter.name.clone().into(),
                 location: parameter.location.clone().into(),
                 type_label: parameter.type_label.clone().into(),
@@ -86,19 +105,94 @@ pub(crate) fn parameters(items: &[openapi::ParameterDoc]) -> ModelRc<DocParamete
     )
 }
 
-pub(crate) fn responses(items: &[openapi::ResponseDoc]) -> ModelRc<DocResponse> {
+pub(crate) fn responses(items: &[openapi::ResponseDoc], marks: &[openapi::Mark]) -> ModelRc<DocResponse> {
     model(
         items
             .iter()
-            .map(|response| DocResponse {
+            .enumerate()
+            .map(|(i, response)| DocResponse {
+                pointer: response.pointer.clone().into(),
+                mark: mark(marks.get(i).copied().unwrap_or_default()),
                 status: response.status.clone().into(),
                 description: markdown(&response.description),
-                media: media(&response.media),
+                media: media(&response.pointer, &response.media),
                 has_examples: response.media.iter().any(|media| !media.examples.is_empty()),
                 reference: response.reference.clone().unwrap_or_default().into(),
             })
             .collect(),
     )
+}
+
+/// Fills the Docs page for one operation. `draft` is what is shown; blocks it changed against `applied` carry a mark.
+/// Without a draft pass `None`. An operation the draft dropped still shows as applied, unmarked.
+pub(crate) fn publish(ui: &crate::Main, applied: Option<&Value>, draft: Option<&Value>, pointer: Option<&str>) {
+    // A route renamed in the draft has another pointer there: until the caller names that one, show what is applied.
+    let in_draft = draft
+        .zip(pointer)
+        .is_some_and(|(draft, pointer)| openapi::operations(draft).iter().any(|o| o.pointer == pointer));
+    let shown = if in_draft { draft } else { applied };
+    let found = shown
+        .zip(pointer)
+        .and_then(|(document, pointer)| openapi::operations(document).into_iter().find(|o| o.pointer == pointer));
+    let overlay = shown
+        .zip(pointer)
+        .and_then(|(document, pointer)| openapi::operation_overlay(applied, document, pointer));
+    let (method, path) = found.map_or_else(Default::default, |o| (o.method.to_ascii_uppercase(), o.path.to_owned()));
+    let docs = overlay.as_ref().map(|overlay| &overlay.docs);
+    let marks = overlay.as_ref();
+    ui.set_operation_mark(marks.map_or(0, |overlay| mark(overlay.header)));
+    let summary = docs.map_or("", |docs| docs.summary.as_str());
+    let description = docs.map_or("", |docs| docs.description.as_str());
+    ui.set_operation_summary(summary.into());
+    ui.set_operation_id(docs.map_or("", |docs| docs.operation_id.as_str()).into());
+    ui.set_operation_deprecated(docs.is_some_and(|docs| docs.deprecated));
+    ui.set_has_operation_description(!description.is_empty());
+    // shortcut: Slint styles a subset, so a heading, table or image shows the source; translate those if asked.
+    ui.set_operation_description(model(crate::mdview::blocks(description)));
+    ui.set_operation_method(method.into());
+    ui.set_operation_path(path.into());
+    let parameters = docs.map_or(&[][..], |docs| docs.parameters.as_slice());
+    ui.set_operation_parameters(self::parameters(
+        parameters,
+        marks.map_or(&[][..], |overlay| overlay.parameters.as_slice()),
+    ));
+    let body = docs.and_then(|docs| docs.request_body.as_ref());
+    ui.set_operation_has_body(body.is_some());
+    ui.set_operation_body_mark(marks.map_or(0, |overlay| mark(overlay.body)));
+    ui.set_operation_body_required(body.is_some_and(|body| body.required));
+    ui.set_operation_body_description(model(
+        body.map_or_else(Vec::new, |body| crate::mdview::blocks(&body.description)),
+    ));
+    ui.set_operation_body_media(body.map_or_else(|| model(vec![]), |body| media(&body.pointer, &body.media)));
+    ui.set_operation_body_has_examples(
+        body.is_some_and(|body| body.media.iter().any(|media| !media.examples.is_empty())),
+    );
+    ui.set_operation_body_reference(body.and_then(|body| body.reference.as_deref()).unwrap_or("").into());
+    let responses = docs.map_or(&[][..], |docs| docs.responses.as_slice());
+    ui.set_operation_media_shared(shared_media(responses).into());
+    ui.set_operation_responses(self::responses(
+        responses,
+        marks.map_or(&[][..], |overlay| overlay.responses.as_slice()),
+    ));
+    let security = docs.and_then(|docs| docs.security.as_ref());
+    ui.set_operation_security_defined(security.is_some());
+    ui.set_operation_security(self::security(security.map_or(&[][..], Vec::as_slice)));
+    ui.set_operation_servers(servers(docs.map_or(&[][..], |docs| docs.servers.as_slice())));
+    ui.set_operation_references(model(docs.map_or_else(Vec::new, |docs| {
+        docs.references.iter().cloned().map(slint::SharedString::from).collect()
+    })));
+    ui.set_fold_parameters(false);
+    ui.set_fold_body(false);
+    ui.set_fold_responses(false);
+    ui.set_fold_security(false);
+    ui.set_fold_servers(false);
+    ui.set_operation_body_expanded(false);
+    ui.set_operation_body_schema_expanded(-1);
+    ui.set_operation_parameter_expanded(-1);
+    ui.set_operation_response_expanded(-1);
+    ui.set_operation_schema_response_expanded(-1);
+    ui.set_operation_schema_media_expanded(-1);
+    ui.set_docs_error("".into());
 }
 
 /// The one media type every response uses, or "" when they differ or a response offers several: the view then
@@ -157,6 +251,7 @@ mod tests {
 
     fn response(types: &[&str]) -> openapi::ResponseDoc {
         openapi::ResponseDoc {
+            pointer: String::new(),
             status: "200".into(),
             description: String::new(),
             media: types

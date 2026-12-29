@@ -307,10 +307,14 @@ fn main() {
             refresh(&ui, &c, false);
         }
         Ok("prompt") if fixture_run => fixtures::prompt(&ui),
+        Ok(p @ ("docs-details-expanded" | "docs-edit-response-reference")) if fixture_run => {
+            fixtures::contract(&ui, p, fixture_mode.unwrap_or(1) as u8);
+        }
         Ok(
-            p @ ("design" | "design-schema" | "design-project" | "design-remove" | "source" | "source-find"
-            | "source-clean" | "source-syntax" | "source-errors" | "reconcile" | "docs-draft" | "attach"
-            | "promote" | "delete-operation" | "problems" | "draft-try" | "authorize"),
+            p @ ("docs-edit-header" | "docs-edit-param" | "docs-edit-entry" | "docs-overlay" | "docs-draft-only"
+            | "design-project" | "design-remove" | "source" | "source-find" | "source-clean" | "source-syntax"
+            | "source-errors" | "reconcile" | "docs-draft" | "attach" | "promote" | "delete-operation"
+            | "problems" | "draft-try" | "authorize"),
         ) if fixture_run => {
             fixtures::contract(&ui, p, fixture_mode.unwrap_or(1) as u8);
         }
@@ -727,6 +731,7 @@ fn select_tree_row(ui: &Main, c: &Ctx, sel: Sel, operation: Option<usize>) {
         let app = c.app.borrow();
         !ui.get_testing_draft()
             && operation.is_some()
+            && (app.ws.operation().is_some() || !state.get_draft_only_operation().is_empty())
             && app.ws.sel.is_some_and(|current| current.project == sel.project)
     };
     if !keep_tab {
@@ -802,69 +807,13 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
         .sel
         .map_or(-1, |s| if operation.is_some() { 3 } else { kind_number(s.kind()) });
     {
-        let document = app
-            .ws
-            .sel
-            .and_then(|s| app.ws.projects.get(s.project))
-            .and_then(|p| p.openapi.as_ref());
-        let (mut method, mut path) = (String::new(), String::new());
-        let mut documentation = None;
-        if let Some((document, pointer)) = document.zip(endpoint)
-            && let Some(o) = openapi::operations(document).into_iter().find(|o| o.pointer == pointer)
-        {
-            (method, path) = (o.method.to_ascii_uppercase(), o.path.to_owned());
-            documentation = openapi::operation_docs(document, pointer);
-        }
-        let docs = documentation.as_ref();
-        let summary = docs.map_or("", |docs| docs.summary.as_str());
-        let description = docs.map_or("", |docs| docs.description.as_str());
-        ui.set_operation_summary(summary.into());
-        ui.set_operation_id(docs.map_or("", |docs| docs.operation_id.as_str()).into());
-        ui.set_operation_deprecated(docs.is_some_and(|docs| docs.deprecated));
-        ui.set_has_operation_description(!description.is_empty());
-        // shortcut: Slint styles a subset, so a heading, table or image shows the source; translate those if asked.
-        ui.set_operation_description(ModelRc::new(VecModel::from(mdview::blocks(description))));
-        ui.set_operation_method(method.into());
-        ui.set_operation_path(path.into());
-        let parameters = docs.map_or(&[][..], |docs| docs.parameters.as_slice());
-        ui.set_operation_parameters(openapi_docs_view::parameters(parameters));
-        let body = docs.and_then(|docs| docs.request_body.as_ref());
-        ui.set_operation_has_body(body.is_some());
-        ui.set_operation_body_required(body.is_some_and(|body| body.required));
-        ui.set_operation_body_description(ModelRc::new(VecModel::from(
-            body.map_or_else(Vec::new, |body| mdview::blocks(&body.description)),
-        )));
-        ui.set_operation_body_media(openapi_docs_view::media(
-            body.map_or(&[][..], |body| body.media.as_slice()),
-        ));
-        ui.set_operation_body_has_examples(
-            body.is_some_and(|body| body.media.iter().any(|media| !media.examples.is_empty())),
-        );
-        ui.set_operation_body_reference(body.and_then(|body| body.reference.as_deref()).unwrap_or("").into());
-        let responses = docs.map_or(&[][..], |docs| docs.responses.as_slice());
-        ui.set_operation_media_shared(openapi_docs_view::shared_media(responses).into());
-        ui.set_operation_responses(openapi_docs_view::responses(responses));
-        let security = docs.and_then(|docs| docs.security.as_ref());
-        ui.set_operation_security_defined(security.is_some());
-        ui.set_operation_security(openapi_docs_view::security(security.map_or(&[][..], Vec::as_slice)));
-        ui.set_operation_servers(openapi_docs_view::servers(
-            docs.map_or(&[][..], |docs| docs.servers.as_slice()),
-        ));
-        ui.set_operation_references(ModelRc::new(VecModel::from(docs.map_or_else(Vec::new, |docs| {
-            docs.references.iter().cloned().map(SharedString::from).collect()
-        }))));
-        ui.set_fold_parameters(false);
-        ui.set_fold_body(false);
-        ui.set_fold_responses(false);
-        ui.set_fold_security(false);
-        ui.set_fold_servers(false);
-        ui.set_operation_body_expanded(false);
-        ui.set_operation_body_schema_expanded(-1);
-        ui.set_operation_parameter_expanded(-1);
-        ui.set_operation_response_expanded(-1);
-        ui.set_operation_schema_response_expanded(-1);
-        ui.set_operation_schema_media_expanded(-1);
-        ui.set_docs_error("".into());
+        let project = app.ws.sel.and_then(|s| app.ws.projects.get(s.project));
+        let draft = project
+            .and_then(|p| p.openapi_draft.as_deref())
+            .and_then(|text| contract::parse(text).ok())
+            .map(|(document, _)| document);
+        // contract_view::load shows the draft's own pointer right after, when a route moved in it.
+        openapi_docs_view::publish(ui, project.and_then(|p| p.openapi.as_ref()), draft.as_ref(), endpoint);
     }
     ui.set_selected_kind(kind);
     ui.set_selected_name(app.ws.name().unwrap_or("").into());

@@ -44,6 +44,9 @@ pub(crate) fn code_block(source: &str, lang: &str) -> Vec<ViewBlock> {
         kind: Kind::Code,
         text: source.to_owned(),
         url: String::new(),
+        light_url: String::new(),
+        dark_url: String::new(),
+        height: 0,
         lang: lang.to_owned(),
         depth: 0,
         alert: 0,
@@ -155,6 +158,9 @@ fn view_block(block: markdown::Block) -> ViewBlock {
             _ => block.text.into(),
         },
         image: Default::default(),
+        dark_image: Default::default(),
+        icon_width: 0,
+        icon_height: 0,
         depth: i32::from(block.depth),
     }
 }

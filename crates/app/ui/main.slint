@@ -3,7 +3,7 @@ import { MarkdownContent, ViewBlock } from "@fast-markdown/mdview.slint";
 import { AlertIcon, CloseButton, DangerButton, FilterBar, GhostButton, IconButton, LabeledIconButton, NeutralBadge, SearchBox,StepButton, TabBar, TabItem } from "controls.slint";
 import { CodeEdit, CodeEditing } from "code-edit.slint";
 import { EnvEditor } from "env-editor.slint";
-import { ContractState, ContractView, DraftBar, Diagnostic, DiagnosticGroup, EndpointLink, FieldRow } from "contract.slint";
+import { BodyEditor, ContractState, ContractView, DetailEditor, DetailsSection, DraftBar, Diagnostic, DiagnosticGroup, EditBox, EndpointLink, ExamplePencil, FieldRow, HeaderEditor, ParamBlock, ResponseBlock, RouteEditor } from "contract.slint";
 import { StepDialog, StepState } from "step.slint";
 export { ContractState, Diagnostic, DiagnosticGroup, FieldRow, EndpointLink, StepState }
 import { KeyValueRow, KeyValueTable } from "kv-table.slint";
@@ -25,16 +25,18 @@ export struct Validation { kind: int, detail: string, character: string, line: i
 export struct Found { start: int, end: int, index: int, total: int }
 
 export struct DocExample {
-    name: string, description: [ViewBlock], value: [ViewBlock], value-text: string, value-inline: bool, value-width: int,
+    name: string, key: string, description: [ViewBlock], value: [ViewBlock], value-text: string, value-inline: bool, value-width: int,
     external-url: string, reference: string
 }
-export struct DocMedia { media-type: string, examples: [DocExample], has-examples: bool, schema: [ViewBlock], reference: string }
+export struct DocMedia { pointer: string, media-type: string, examples: [DocExample], has-examples: bool, schema: [ViewBlock], reference: string }
+// `pointer` names the node an editor changes; `mark`: 0 as applied, 1 changed in the draft, 2 new in it, 3 removed in it.
 export struct DocParameter {
+    pointer: string, mark: int,
     name: string, location: string, type-label: string, required: bool, deprecated: bool,
     description: [ViewBlock], examples: [DocExample], default-value: [ViewBlock], default-value-text: string,
     default-value-inline: bool, default-value-width: int, schema: [ViewBlock], reference: string
 }
-export struct DocResponse { status: string, description: [ViewBlock], media: [DocMedia], has-examples: bool, reference: string }
+export struct DocResponse { pointer: string, mark: int, status: string, description: [ViewBlock], media: [DocMedia], has-examples: bool, reference: string }
 export struct DocSecurity { name: string, details: string }
 export struct DocRequirement { schemes: [DocSecurity] }
 // `usable`: the URL can be picked as the remote (no template variables, an http(s) URL).
@@ -285,6 +287,23 @@ component ErrorBanner inherits HorizontalLayout {
     }
 }
 
+// How the draft treats a block: 1 changed, 2 new, 3 removed. A block as applied has none (the caller omits it).
+component MarkChip inherits Rectangle {
+    in property <int> mark;
+    private property <color> tone: root.mark == 3 ? Family.danger : root.mark == 2 ? Family.success : Family.warning;
+    width: label.preferred-width + 14px;
+    height: 20px;
+    border-radius: Family.control-radius;
+    background: root.tone.with-alpha(0.15);
+    label := Text {
+        text: root.mark == 3 ? @tr("Removed") : root.mark == 2 ? @tr("New") : @tr("Changed");
+        color: root.tone;
+        font-size: Family.caption;
+        horizontal-alignment: center;
+        vertical-alignment: center;
+    }
+}
+
 // A short tinted label: a response status or an HTTP method. `slot` keeps a column of them the same width.
 component TonePill inherits Rectangle {
     in property <string> text;
@@ -383,7 +402,7 @@ component SectionHeader inherits Rectangle {
     in property <int> count: -1;
     in property <bool> folded;
     callback toggled();
-    height: 30px;
+    height: 32px;
     accessible-role: button;
     accessible-label: root.title;
     accessible-expanded: !root.folded;
@@ -478,11 +497,20 @@ component OperationRoute inherits Rectangle {
 component ContractModes inherits HorizontalLayout {
     in property <int> selected-kind;
     property <int> view: ContractState.view;
+    // An operation is edited in Docs, so it has no Design tab; one is shown only while Design is open (reached from a
+    // reference or from Edit every field), so the open view always has its tab.
+    property <bool> three: (root.selected-kind == 3 || ContractState.draft-only-operation != "") && ContractState.view != 1;
+    property <int> shown: root.three && root.view > 0 ? root.view - 1 : root.view;
     // A pick assigns `selected`, which drops its binding, so changes made elsewhere are pushed in.
-    changed view => { bar.selected = self.view; }
+    changed shown => { bar.selected = self.shown; }
+    changed three => { bar.selected = self.shown; }
     alignment: start;
     bar := FilterBar {
-        labels: [
+        labels: root.three ? [
+            @tr("Main" => "Docs"),
+            ContractState.draft ? @tr("Main" => "Source (draft)") : @tr("Main" => "Source"),
+            @tr("Main" => "Problems"),
+        ] : [
             root.selected-kind == 3 || ContractState.draft-only-operation != "" ? @tr("Main" => "Docs") : root.selected-kind == 2 ? @tr("Main" => "Try")
                 : root.selected-kind == 0 ? @tr("Main" => "Overview") : @tr("Main" => "Settings"),
             @tr("Main" => "Design"),
@@ -490,11 +518,13 @@ component ContractModes inherits HorizontalLayout {
             @tr("Main" => "Problems"),
         ];
         // The count is a chip, red while there are errors, amber for warnings only, blue for notes.
-        counts: [0, 0, 0, ContractState.problem-count];
-        count-tones: [Family.muted, Family.muted, Family.muted,
+        counts: root.three ? [0, 0, ContractState.problem-count] : [0, 0, 0, ContractState.problem-count];
+        count-tones: root.three ? [Family.muted, Family.muted,
+            ContractState.problem-errors > 0 ? Family.danger : ContractState.problem-warnings > 0 ? Family.warning : Family.info]
+            : [Family.muted, Family.muted, Family.muted,
             ContractState.problem-errors > 0 ? Family.danger : ContractState.problem-warnings > 0 ? Family.warning : Family.info];
-        selected: ContractState.view;
-        picked => { ContractState.open(self.selected); }
+        selected: root.shown;
+        picked => { ContractState.open(root.three && self.selected > 0 ? self.selected + 1 : self.selected); }
     }
 }
 
@@ -539,6 +569,12 @@ component About inherits Rectangle {
             }
         }
     }
+}
+
+component DocsEditButton inherits IconButton {
+    in property <string> pointer;
+    glyph: @image-url("icons/pencil.svg");
+    clicked => { ContractState.edit-block(root.pointer); }
 }
 
 component UrlPreview inherits Rectangle {
@@ -714,6 +750,8 @@ export component Main inherits Window {
     // The open operation (`selected-kind` 3).
     in property <string> operation-method;
     in property <string> operation-path;
+    in property <int> operation-mark;
+    in property <int> operation-body-mark;
     in property <bool> operation-has-case;
     in property <[DocParameter]> operation-parameters;
     in property <bool> operation-has-body;
@@ -1027,6 +1065,10 @@ export component Main inherits Window {
                     root.leave-draft();
                     return accept;
                 }
+                if event.text == Key.Escape && ContractState.editing != "" {
+                    ContractState.edit-cancel();
+                    return accept;
+                }
                 if (event.text == "f" || event.text == "F") && event.modifiers.control
                     && root.selected-kind >= 0 && ContractState.view == 2 {
                     ContractState.source-find-open = true;
@@ -1116,7 +1158,7 @@ export component Main inherits Window {
                     vertical-alignment: center;
                 }
                 if root.testing-draft: Text { text: @tr("Testing draft"); color: Family.warning; vertical-alignment: center; }
-                if root.testing-draft: Button { text: @tr("Back to Design"); clicked => { root.leave-draft(); } }
+                if root.testing-draft: Button { text: @tr("Back to the draft"); clicked => { root.leave-draft(); } }
             }
             if !root.testing-draft && ContractState.view != 0
                 && (ContractState.operation-method != "" || root.operation-method != ""
@@ -1142,32 +1184,39 @@ export component Main inherits Window {
                 findings-height <=> root.source-findings-height;
                 try-draft => { root.try-draft(); }
             }
-            if !root.testing-draft && ContractState.view == 0 && ContractState.draft-only-operation != "": VerticalLayout {
-                vertical-stretch: 1;
-                alignment: start;
-                spacing: 8px;
-                HorizontalLayout {
-                    spacing: 8px;
-                    OperationRoute { method: ContractState.operation-method; route: ContractState.operation-route; }
-                    Button { text: @tr("Edit in Design"); clicked => { ContractState.edit-operation(); } }
-                }
-                Text {
-                    text: @tr("Apply the draft to view docs for this operation.");
-                    color: Family.muted;
-                    wrap: word-wrap;
-                }
-            }
-            if root.selected-kind == 3 && ContractState.view == 0 && ContractState.draft-only-operation == "": VerticalLayout {
+            // An operation that only the draft has reads like any other; Try and New case need it applied first.
+            if ContractState.view == 0 && (root.selected-kind == 3 || (!root.testing-draft && ContractState.draft-only-operation != "")): VerticalLayout {
                 vertical-stretch: 1;
                 spacing: 8px;
                 // One bar for the endpoint: method, route and a copy button; the actions sit beside it.
                 HorizontalLayout {
                     spacing: 8px;
                     OperationRoute { method: root.operation-method; route: root.operation-path; }
-                    Button { text: @tr("New case"); primary: !root.operation-has-case; clicked => { root.new-case(); } }
-                    if root.operation-has-case: Button { text: @tr("Try"); primary: true; clicked => { root.try-endpoint(); } }
+                    if ContractState.operation-pointer != "": DocsEditButton {
+                        label: @tr("Edit method and route");
+                        pointer: ContractState.operation-pointer + "#route";
+                    }
+                    Button {
+                        text: @tr("New case");
+                        enabled: ContractState.draft-only-operation == "";
+                        primary: !root.operation-has-case;
+                        clicked => { root.new-case(); }
+                    }
+                    if root.operation-has-case && ContractState.draft-only-operation == "": Button { text: @tr("Try"); primary: true; clicked => { root.try-endpoint(); } }
                 }
-                if ContractState.draft: DraftBar { }
+                if ContractState.editing == ContractState.operation-pointer + "#route": EditBox { RouteEditor { } }
+                if ContractState.edit-error != 0: Text {
+                    text: ContractState.edit-error == 1 ? @tr("That name is empty or already used.")
+                        : ContractState.edit-error == 3 ? @tr("Enter a route starting with / and enclose path parameters in braces.")
+                        : ContractState.edit-error == 4 ? @tr("Enter one valid JSON or YAML value.")
+                        : ContractState.edit-error == 5 ? @tr("Enter a media type such as application/json.")
+                        : ContractState.edit-error == 6 ? @tr("Use a status such as 200 or 4XX, or default.")
+                        : @tr("Not a number: the value was not changed.");
+                    color: Family.danger;
+                    wrap: word-wrap;
+                }
+                // Always there: it appearing on the first edit would push the page down under the cursor.
+                DraftBar { try-draft => { root.try-draft(); } }
                 docs-scroll := ScrollView {
                     width: parent.width;
                     vertical-stretch: 1;
@@ -1180,17 +1229,44 @@ export component Main inherits Window {
                             text: @tr("This operation has no documentation yet.");
                             color: Family.muted;
                         }
-                        if root.operation-summary != "": TextInput {
-                            width: docs-scroll.visible-width - 8px;
-                            text: root.operation-summary;
-                            read-only: true;
-                            single-line: false;
-                            wrap: word-wrap;
-                            font-size: Family.title;
-                            font-weight: Family.section-weight;
-                            color: Palette.foreground;
-                            selection-background-color: Palette.selection-background;
-                            selection-foreground-color: Palette.selection-foreground;
+                        HorizontalLayout {
+                            spacing: Family.gap-m;
+                            alignment: stretch;
+                            Rectangle {
+                                horizontal-stretch: 1;
+                                min-width: 0px;
+                                min-height: summary-measure.preferred-height;
+                                summary-measure := Text {
+                                    width: parent.width;
+                                    visible: false;
+                                    text: root.operation-summary;
+                                    wrap: word-wrap;
+                                    font-size: Family.title;
+                                    font-weight: Family.section-weight;
+                                }
+                                if root.operation-summary != "": TextInput {
+                                    width: parent.width;
+                                    height: parent.height;
+                                    y: 0px;
+                                    text: root.operation-summary;
+                                    read-only: true;
+                                    single-line: false;
+                                    wrap: word-wrap;
+                                    vertical-alignment: center;
+                                    font-size: Family.title;
+                                    font-weight: Family.section-weight;
+                                    color: Palette.foreground;
+                                    selection-background-color: Palette.selection-background;
+                                    selection-foreground-color: Palette.selection-foreground;
+                                }
+                            }
+                            if root.operation-mark > 0: VerticalLayout { alignment: center; MarkChip { mark: root.operation-mark; } }
+                            if ContractState.operation-pointer != "": DocsEditButton {
+                                label: @tr("Edit summary and description");
+                                pointer: ContractState.operation-pointer;
+                                border-width: 1px;
+                                border-color: Family.hairline;
+                            }
                         }
                         if root.operation-id != "" || root.operation-deprecated: HorizontalLayout {
                             spacing: Family.gap-m;
@@ -1210,7 +1286,7 @@ export component Main inherits Window {
                             blocks: root.operation-description;
                             link-clicked(url) => { root.open-link(url); }
                         }
-                        if root.operation-parameters.length > 0: VerticalLayout {
+                        VerticalLayout {
                             padding-top: Family.gap-l;
                             spacing: Family.gap-s;
                             SectionHeader {
@@ -1218,14 +1294,25 @@ export component Main inherits Window {
                                 count: root.operation-parameters.length;
                                 folded: root.fold-parameters;
                                 toggled => { root.fold-parameters = !root.fold-parameters; }
+                                HorizontalLayout {
+                                    spacing: Family.gap-s;
+                                    new-location := ComboBox { width: 112px; model: ["path", "query", "header", "cookie"]; current-index: 1; }
+                                    Button { text: @tr("Add parameter"); clicked => { ContractState.add-block(0, new-location.current-index); } }
+                                }
                             }
                             if !root.fold-parameters: VerticalLayout {
                                 spacing: Family.gap-s;
                                 for parameter[i] in root.operation-parameters: VerticalLayout {
                                     spacing: Family.gap-s;
                                     Rectangle { height: 1px; background: Family.hairline; }
+                                    if ContractState.editing == parameter.pointer && parameter.mark != 3: VerticalLayout {
+                                        spacing: 0px;
+                                        for row in ContractState.op-params: VerticalLayout {
+                                            if row.pointer == parameter.pointer: EditBox { ParamBlock { p: row; } }
+                                        }
+                                    }
                                     // Fixed slots, so the location, type and state line up from one parameter to the next.
-                                    HorizontalLayout {
+                                    if ContractState.editing != parameter.pointer || parameter.mark == 3: HorizontalLayout {
                                         spacing: Family.gap-m;
                                         Rectangle {
                                             width: 64px;
@@ -1237,6 +1324,11 @@ export component Main inherits Window {
                                         if parameter.required: VerticalLayout { alignment: center; RequiredChip { text: @tr("Required"); } }
                                         if parameter.deprecated: Text { vertical-alignment: center; text: @tr("Deprecated"); color: Family.warning; font-size: Family.caption; }
                                         Rectangle { horizontal-stretch: 1; }
+                                        if parameter.mark > 0: VerticalLayout { alignment: center; MarkChip { mark: parameter.mark; } }
+                                        if parameter.mark != 3: VerticalLayout {
+                                            alignment: center;
+                                            DocsEditButton { label: @tr("Edit parameter"); pointer: parameter.pointer; }
+                                        }
                                         Rectangle {
                                             width: 96px;
                                             HorizontalLayout {
@@ -1253,7 +1345,7 @@ export component Main inherits Window {
                                         }
                                     }
                                     // Under the name, not under the location badge.
-                                    VerticalLayout {
+                                    if ContractState.editing != parameter.pointer || parameter.mark == 3: VerticalLayout {
                                         padding-left: 72px;
                                         spacing: Family.gap-s;
                                         if parameter.reference != "": TextInput { text: @tr("Reference not loaded: {}", parameter.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
@@ -1283,26 +1375,36 @@ export component Main inherits Window {
                                                 blocks: parameter.default-value;
                                             }
                                         }
+                                        if parameter.mark != 3: DetailsSection {
+                                            owner: parameter.pointer;
+                                            kind: 1;
+                                            show-names: parameter.examples.length == 0 || parameter.examples[0].key == "";
+                                        }
                                         for example in parameter.examples: VerticalLayout {
                                             spacing: Family.gap-s;
                                             alignment: start;
-                                            if example.value.length > 0 && example.value-inline: HorizontalLayout {
-                                                alignment: start;
+                                            HorizontalLayout {
                                                 spacing: Family.gap-m;
-                                                Text { text: example.name; color: Family.muted; }
-                                                TextInput {
+                                                Text { text: example.name; color: Family.muted; vertical-alignment: center; }
+                                                if example.value.length > 0 && example.value-inline: TextInput {
                                                     text: example.value-text;
                                                     read-only: true;
                                                     single-line: true;
                                                     width: min(docs-scroll.visible-width - 192px, max(24px, (example.value-width - 56) * 1px));
                                                     horizontal-stretch: 0;
+                                                    vertical-alignment: center;
                                                     font-family: CodeEditing.monospace-family;
                                                     color: Family.info;
                                                     selection-background-color: Palette.selection-background;
                                                     selection-foreground-color: Palette.selection-foreground;
                                                 }
+                                                Rectangle { horizontal-stretch: 1; }
+                                                if example.key != "" && parameter.mark != 3
+                                                    && ContractState.detail-available(parameter.pointer, 1, ContractState.detail-revision): ExamplePencil {
+                                                    owner: parameter.pointer;
+                                                    name: example.key;
+                                                }
                                             }
-                                            if example.value.length == 0 || !example.value-inline: Text { text: example.name; color: Family.muted; }
                                             if example.description.length > 0: DocMd {
                                                 width: docs-scroll.visible-width - 88px;
                                                 blocks: example.description;
@@ -1324,21 +1426,28 @@ export component Main inherits Window {
                                 }
                             }
                         }
-                        if root.operation-has-body: VerticalLayout {
+                        VerticalLayout {
                             padding-top: Family.gap-l;
                             spacing: Family.gap-s;
                             SectionHeader {
                                 title: @tr("Request body");
                                 folded: root.fold-body;
                                 toggled => { root.fold-body = !root.fold-body; }
+                                if !root.operation-has-body || root.operation-body-mark == 3: Button { text: @tr("Add request body"); clicked => { ContractState.add-block(2, 0); } }
                                 if root.operation-body-required: VerticalLayout { alignment: center; RequiredChip { text: @tr("Required"); } }
                                 if root.operation-body-has-examples: Disclosure {
                                     text: @tr("Examples");
                                     expanded: root.operation-body-expanded;
                                     clicked => { root.operation-body-expanded = !root.operation-body-expanded; }
                                 }
+                                if root.operation-body-mark > 0: VerticalLayout { alignment: center; MarkChip { mark: root.operation-body-mark; } }
+                                if root.operation-has-body && root.operation-body-mark != 3: VerticalLayout {
+                                    alignment: center;
+                                    DocsEditButton { label: @tr("Edit request body"); pointer: ContractState.operation-pointer + "/requestBody"; }
+                                }
                             }
-                            if !root.fold-body: VerticalLayout {
+                            if ContractState.editing == ContractState.operation-pointer + "/requestBody" && root.operation-body-mark != 3: EditBox { BodyEditor { } }
+                            if root.operation-has-body && !root.fold-body && (ContractState.editing != ContractState.operation-pointer + "/requestBody" || root.operation-body-mark == 3): VerticalLayout {
                                 spacing: Family.gap-s;
                                 if root.operation-body-description.length > 0: DocMd { width: docs-scroll.visible-width - 8px; blocks: root.operation-body-description; link-clicked(url) => { root.open-link(url); } }
                                 if root.operation-body-reference != "": TextInput { text: @tr("Reference not loaded: {}", root.operation-body-reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
@@ -1358,6 +1467,10 @@ export component Main inherits Window {
                                         }
                                         if media.reference != "": TextInput { text: @tr("Reference not loaded: {}", media.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
                                         if root.operation-body-schema-expanded == j: DocMd { width: docs-scroll.visible-width - 16px; blocks: media.schema; }
+                                        if root.operation-body-mark != 3: DetailsSection {
+                                            owner: media.pointer; kind: 1;
+                                            show-names: !root.operation-body-expanded || media.examples.length == 0 || media.examples[0].key == "";
+                                        }
                                     }
                                 }
                                 if root.operation-body-expanded: VerticalLayout {
@@ -1366,7 +1479,14 @@ export component Main inherits Window {
                                         spacing: Family.gap-s;
                                         for example in media.examples: VerticalLayout {
                                             spacing: Family.gap-s;
-                                            Text { text: example.name; color: Family.muted; }
+                                            HorizontalLayout {
+                                                Text { text: example.name; color: Family.muted; vertical-alignment: center; }
+                                                Rectangle { horizontal-stretch: 1; }
+                                                if example.key != "" && root.operation-body-mark != 3
+                                                    && ContractState.detail-available(media.pointer, 1, ContractState.detail-revision): ExamplePencil {
+                                                    owner: media.pointer; name: example.key;
+                                                }
+                                            }
                                             if example.description.length > 0: DocMd { width: docs-scroll.visible-width - 16px; blocks: example.description; link-clicked(url) => { root.open-link(url); } }
                                             if example.value.length > 0: DocMd { width: docs-scroll.visible-width - 16px; blocks: example.value; }
                                             if example.external-url != "": TextInput { text: @tr("External example not loaded: {}", example.external-url); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
@@ -1377,7 +1497,7 @@ export component Main inherits Window {
                                 if root.operation-body-media.length == 0 && root.operation-body-required: Text { text: @tr("No media types documented."); color: Family.muted; }
                             }
                         }
-                        if root.operation-responses.length > 0: VerticalLayout {
+                        VerticalLayout {
                             padding-top: Family.gap-l;
                             spacing: Family.gap-s;
                             SectionHeader {
@@ -1385,6 +1505,7 @@ export component Main inherits Window {
                                 count: root.operation-responses.length;
                                 folded: root.fold-responses;
                                 toggled => { root.fold-responses = !root.fold-responses; }
+                                Button { text: @tr("Add response"); clicked => { ContractState.add-block(1, 0); } }
                                 // Said once here when every response answers in the same format.
                                 if root.operation-media-shared != "": Text { text: root.operation-media-shared; font-family: CodeEditing.monospace-family; color: Family.muted; vertical-alignment: center; }
                             }
@@ -1393,7 +1514,13 @@ export component Main inherits Window {
                             for response[i] in root.operation-responses: VerticalLayout {
                                 spacing: Family.gap-m;
                                 Rectangle { height: 1px; background: Family.hairline; }
-                                HorizontalLayout {
+                                if ContractState.editing-row == response.pointer && response.mark != 3: VerticalLayout {
+                                    spacing: 0px;
+                                    for row in ContractState.op-responses: VerticalLayout {
+                                        if row.pointer == ContractState.editing: EditBox { ResponseBlock { r: row; editing-row: response.pointer; } }
+                                    }
+                                }
+                                if ContractState.editing-row != response.pointer || response.mark == 3: HorizontalLayout {
                                     spacing: Family.gap-m;
                                     VerticalLayout {
                                         alignment: start;
@@ -1401,36 +1528,55 @@ export component Main inherits Window {
                                         TonePill { text: response.status; tone: Family.status-color(response.status); slot: 64px; }
                                     }
                                     VerticalLayout {
+                                        property <bool> headers-expanded;
+                                        property <bool> links-expanded;
+                                        property <bool> show-examples: response.has-examples || (response.mark != 3 && ContractState.response-examples-editable(response.pointer, ContractState.detail-revision));
+                                        property <bool> can-edit-headers: response.mark != 3 && ContractState.detail-available(response.pointer, 2, ContractState.detail-revision);
+                                        property <bool> can-edit-links: response.mark != 3 && ContractState.detail-available(response.pointer, 3, ContractState.detail-revision);
                                         alignment: start;
                                         spacing: Family.gap-s;
                                         horizontal-stretch: 1;
                                         min-width: 0px;
                                         if response.description.length > 0: DocMd {
-                                            width: docs-scroll.visible-width - 84px;
+                                            width: docs-scroll.visible-width - 84px - 128px;
                                             blocks: response.description;
                                             link-clicked(url) => { root.open-link(url); }
                                         }
                                         if response.reference != "": TextInput { text: @tr("Reference not loaded: {}", response.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
-                                        for media[j] in response.media: VerticalLayout {
+                                        if show-examples || can-edit-headers || can-edit-links: HorizontalLayout {
+                                            alignment: start;
                                             spacing: Family.gap-s;
-                                            if root.operation-media-shared == "" || media.schema.length > 0 || (j == 0 && response.has-examples): HorizontalLayout {
+                                            if show-examples: Disclosure {
+                                                text: @tr("Examples");
+                                                expanded: root.operation-response-expanded == i;
+                                                clicked => {
+                                                    if root.operation-response-expanded != i
+                                                        && ((root.operation-response-expanded >= 0 && root.operation-response-expanded != i)
+                                                            || (root.operation-schema-response-expanded >= 0 && root.operation-schema-response-expanded != i)) {
+                                                        root.operation-schema-response-expanded = -1;
+                                                        root.operation-schema-media-expanded = -1;
+                                                    }
+                                                    root.operation-response-expanded = root.operation-response-expanded == i ? -1 : i;
+                                                }
+                                            }
+                                            if can-edit-headers: Disclosure {
+                                                text: @tr("Headers");
+                                                expanded: headers-expanded;
+                                                clicked => { headers-expanded = !headers-expanded; }
+                                            }
+                                            if can-edit-links: Disclosure {
+                                                text: @tr("Links");
+                                                expanded: links-expanded;
+                                                clicked => { links-expanded = !links-expanded; }
+                                            }
+                                        }
+                                        for media[j] in response.media: VerticalLayout {
+                                            property <bool> can-edit-examples: response.mark != 3 && ContractState.detail-available(media.pointer, 1, ContractState.detail-revision);
+                                            spacing: Family.gap-s;
+                                            if root.operation-media-shared == "" || media.schema.length > 0: HorizontalLayout {
                                                 alignment: start;
                                                 spacing: Family.gap-s;
                                                 if root.operation-media-shared == "": Text { text: media.media-type; font-family: CodeEditing.monospace-family; color: Family.muted; vertical-alignment: center; }
-                                                if j == 0 && response.has-examples: Disclosure {
-                                                    text: @tr("Examples");
-                                                    expanded: root.operation-response-expanded == i;
-                                                    clicked => {
-                                                        if root.operation-response-expanded != i
-                                                            && ((root.operation-response-expanded >= 0 && root.operation-response-expanded != i)
-                                                                || (root.operation-schema-response-expanded >= 0 && root.operation-schema-response-expanded != i)) {
-                                                            root.operation-schema-response-expanded = -1;
-                                                            root.operation-schema-media-expanded = -1;
-                                                        }
-                                                        root.operation-response-expanded = root.operation-response-expanded == i ? -1 : i;
-                                                    }
-                                                }
-                                                // Last: the schema is the technical view, examples come first.
                                                 if media.schema.length > 0: Disclosure {
                                                     text: @tr("Schema");
                                                     expanded: root.operation-schema-response-expanded == i && root.operation-schema-media-expanded == j;
@@ -1446,26 +1592,50 @@ export component Main inherits Window {
                                                 }
                                             }
                                             if media.reference != "": TextInput { text: @tr("Reference not loaded: {}", media.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
-                                            if root.operation-schema-response-expanded == i && root.operation-schema-media-expanded == j: DocMd { width: docs-scroll.visible-width - 84px; blocks: media.schema; }
-                                        }
-                                        if root.operation-response-expanded == i: VerticalLayout {
-                                            for media in response.media: VerticalLayout {
+                                            if root.operation-schema-response-expanded == i && root.operation-schema-media-expanded == j: DocMd { width: docs-scroll.visible-width - 84px - 128px; blocks: media.schema; }
+                                            if root.operation-response-expanded == i && (media.has-examples || can-edit-examples): VerticalLayout {
                                                 spacing: Family.gap-s;
+                                                if can-edit-examples: DetailsSection {
+                                                    owner: media.pointer; kind: 1;
+                                                    show-title: false;
+                                                    show-names: !media.has-examples || media.examples[0].key == "";
+                                                }
                                                 for example in media.examples: VerticalLayout {
                                                     spacing: Family.gap-s;
-                                                    Text { text: example.name; color: Family.muted; }
-                                                    if example.description.length > 0: DocMd { width: docs-scroll.visible-width - 84px; blocks: example.description; font-family: CodeEditing.monospace-family; link-clicked(url) => { root.open-link(url); } }
-                                                    if example.value.length > 0: DocMd { width: docs-scroll.visible-width - 84px; blocks: example.value; font-family: CodeEditing.monospace-family; }
+                                                    HorizontalLayout {
+                                                        Text { text: example.name; color: Family.muted; vertical-alignment: center; }
+                                                        Rectangle { horizontal-stretch: 1; }
+                                                        if example.key != "" && can-edit-examples: ExamplePencil {
+                                                            owner: media.pointer; name: example.key;
+                                                        }
+                                                    }
+                                                    if example.description.length > 0: DocMd { width: docs-scroll.visible-width - 84px - 128px; blocks: example.description; font-family: CodeEditing.monospace-family; link-clicked(url) => { root.open-link(url); } }
+                                                    if example.value.length > 0: DocMd { width: docs-scroll.visible-width - 84px - 128px; blocks: example.value; font-family: CodeEditing.monospace-family; }
                                                     if example.external-url != "": TextInput { text: @tr("External example not loaded: {}", example.external-url); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
                                                     if example.reference != "": TextInput { text: @tr("Reference not loaded: {}", example.reference); read-only: true; font-family: CodeEditing.monospace-family; color: Family.muted; }
                                                 }
                                             }
+                                        }
+                                        if can-edit-headers && headers-expanded: DetailsSection { owner: response.pointer; kind: 2; show-title: false; }
+                                        if can-edit-links && links-expanded: DetailsSection { owner: response.pointer; kind: 3; show-title: false; }
+                                    }
+                                    // A fixed column, so the text beside it can be given its width.
+                                    VerticalLayout {
+                                        alignment: start;
+                                        width: 120px;
+                                        HorizontalLayout {
+                                            alignment: end;
+                                            spacing: Family.gap-s;
+                                            if response.mark > 0: VerticalLayout { alignment: center; MarkChip { mark: response.mark; } }
+                                            if response.mark != 3: DocsEditButton { label: @tr("Edit response"); pointer: response.pointer; }
                                         }
                                     }
                                 }
                             }
                             }
                         }
+                        DetailsSection { owner: ContractState.operation-pointer; kind: 4; }
+                        DetailsSection { owner: ContractState.operation-pointer; kind: 5; }
                         if root.operation-security-defined: VerticalLayout {
                             padding-top: Family.gap-l;
                             spacing: Family.gap-s;
@@ -1549,7 +1719,12 @@ export component Main inherits Window {
                             padding-bottom: Family.gap-l;
                             spacing: Family.gap-l;
                             Rectangle { height: 1px; background: Family.hairline; }
-                            HorizontalLayout { alignment: start; DangerButton { text: @tr("Delete operation…"); clicked => { StepState.open(3); } } }
+                            HorizontalLayout {
+                                alignment: start;
+                                // An operation only the draft has is not in the project yet: it leaves the draft.
+                                if ContractState.draft-only-operation == "": DangerButton { text: @tr("Delete operation…"); clicked => { StepState.open(3); } }
+                                if ContractState.draft-only-operation != "": DangerButton { text: @tr("Remove from draft"); clicked => { ContractState.ask-remove(); } }
+                            }
                         }
                     }
                 }
@@ -2144,6 +2319,14 @@ export component Main inherits Window {
         export => { root.manage-open = false; root.transfer-prepare(0); root.transfer-open = true; }
         global-config => { root.manage-open = false; root.global-config(); sidebar.focus-tree(); }
         dismiss => { root.manage-open = false; sidebar.focus-tree(); }
+    }
+    if ContractState.view == 0 && ContractState.editing != "" && ContractState.editing == ContractState.operation-pointer: HeaderEditor {
+        width: root.width;
+        height: root.height;
+    }
+    if ContractState.view == 0 && ContractState.detail-owner != "": DetailEditor {
+        width: root.width;
+        height: root.height;
     }
     if root.about-open: About {
         width: root.width;
