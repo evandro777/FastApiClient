@@ -155,6 +155,10 @@ msgctxt "DiagnosticLine"
 msgid "Show in Source"
 msgstr "Mostrar na Fonte"
 
+msgctxt "DiagnosticLine"
+msgid "Open API tags"
+msgstr "Abrir tags da API"
+
 msgctxt "DiagnosticGroupView"
 msgid "1 warning"
 msgstr "1 aviso"
@@ -756,6 +760,10 @@ msgid "Fill from contract"
 msgstr "Preencher pelo contrato"
 
 msgctxt "Main"
+msgid "Multipart file fields require a prepared body: {}."
+msgstr "Campos de arquivo multipart exigem um corpo preparado: {}."
+
+msgctxt "Main"
 msgid "OK"
 msgstr "OK"
 
@@ -1242,6 +1250,10 @@ msgstr "\"{}\" tem um rascunho não aplicado. Aplique ou descarte em Fonte antes
 msgctxt "Tr"
 msgid "The contract of \"{}\" uses an unsupported OpenAPI version. Nothing was saved."
 msgstr "O contrato de \"{}\" usa uma versão OpenAPI não suportada. Nada foi salvo."
+
+msgctxt "Tr"
+msgid "\"{}\" would exceed the 16 MiB import limit. Nothing was saved."
+msgstr "\"{}\" excederia o limite de importação de 16 MiB. Nada foi salvo."
 
 msgctxt "ManageMenu"
 msgid "Project details"

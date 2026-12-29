@@ -8,7 +8,10 @@ use std::{
     },
 };
 
-use fastapiclient_core::{http::Error, resolve::Prompt};
+use fastapiclient_core::{
+    http::{CancelHandle, Error},
+    resolve::Prompt,
+};
 
 use crate::Main;
 
@@ -48,8 +51,8 @@ impl Dialogs {
     pub fn ask(
         self: &Arc<Self>,
         weak: &slint::Weak<Main>,
-        generation: &Arc<AtomicU64>,
-        started: u64,
+        view: (&Arc<AtomicU64>, u64),
+        cancel: &CancelHandle,
         project: &str,
         spec: Prompt,
         file: bool,
@@ -57,10 +60,12 @@ impl Dialogs {
         let (tx, rx) = mpsc::channel();
         let question = (project.to_owned(), spec.label.clone());
         let default = self.remembered_or_default(&question, &spec);
-        let (dialogs, view, weak) = (self.clone(), generation, weak.clone());
+        let (view, started) = view;
+        let (dialogs, weak) = (self.clone(), weak.clone());
         let generation = view.clone();
+        let send = cancel.clone();
         slint::invoke_from_event_loop(move || {
-            if generation.load(Ordering::SeqCst) != started {
+            if send.is_cancelled() || generation.load(Ordering::SeqCst) != started {
                 return;
             }
             let Some(ui) = weak.upgrade() else { return };
@@ -82,7 +87,7 @@ impl Dialogs {
         .map_err(|_| Error::Cancelled)?;
         // No answer: the user dismissed the question (silent), or had moved on so it was withdrawn or never shown.
         rx.recv().map_err(|_| {
-            if view.load(Ordering::SeqCst) != started {
+            if !cancel.is_cancelled() && view.load(Ordering::SeqCst) != started {
                 Error::NeedsInput
             } else {
                 Error::Cancelled

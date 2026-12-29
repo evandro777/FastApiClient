@@ -164,7 +164,7 @@ pub fn attach(project: &mut Project, slot: Slot, pointer: &str) -> Result<(), Er
     if !old.method.eq_ignore_ascii_case(operation.method) {
         return Err(Error::Method);
     }
-    let derived = openapi::case(project, document, &operation);
+    let derived = openapi::case(document, &operation);
     let names = derived.openapi_path_parameters;
     let route = openapi::templated(operation.path, &names);
     let wanted: Vec<&str> = operation.path.split('/').filter(|s| !s.is_empty()).collect();

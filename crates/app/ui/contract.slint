@@ -6,8 +6,8 @@ import { Divider } from "divider.slint";
 import { Family } from "family.slint";
 
 // One member of the open node. `kind`: 0 text, 1 number, 2 boolean, 3 object, 4 list, 5 null.
-export struct FieldRow { key: string, label: string, kind: int, value: string, count: int, long: bool, renamable: bool }
-export struct Diagnostic { rule-id: string, message: string, offset: int }
+export struct FieldRow { key: string, label: string, kind: int, value: string, count: int, long: bool, renamable: bool, summary: string }
+export struct Diagnostic { rule-id: string, message: string, offset: int, api-tags: bool }
 export struct DiagnosticGroup { title: string, detail: string, path: string, severity: int, count: int, warning-start: bool, items: [Diagnostic] }
 export struct BreadcrumbItem { label: string, pointer: string }
 export struct EndpointLink { title: string, detail: string, pointer: string }
@@ -213,7 +213,11 @@ component DiagnosticLine inherits VerticalLayout {
                 min-width: 0px;
                 vertical-alignment: center;
             }
-            if root.item.offset >= 0: GhostButton {
+            if root.item.api-tags: GhostButton {
+                text: @tr("Open API tags");
+                clicked => { ContractState.open-finding("#/tags", -1); }
+            }
+            if !root.item.api-tags && root.item.offset >= 0: GhostButton {
                 text: @tr("Show in Source");
                 clicked => { ContractState.open-finding(root.path, root.item.offset); }
             }
@@ -386,7 +390,9 @@ component FieldLine inherits Rectangle {
         Text {
             // Keys are escaped for pointers; `label` is what the user reads.
             text: root.title();
-            width: 180px;
+            width: ContractState.list-node && root.field.label != root.field.key
+                ? min(320px, max(180px, parent.width * 0.45)) : 180px;
+            accessible-label: self.text;
             overflow: elide;
             vertical-alignment: center;
         }
@@ -407,6 +413,7 @@ component FieldLine inherits Rectangle {
             color: Family.muted;
             vertical-alignment: center;
             text: root.field.long ? root.field.value
+                : root.field.summary != "" ? root.field.summary
                 : root.field.count == 1 ? @tr("1 item") : @tr("{} items", root.field.count);
         }
         HorizontalLayout {

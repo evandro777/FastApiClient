@@ -44,16 +44,16 @@ fn remove_old_in(dir: &std::path::Path) {
 }
 
 /// One fixed file there, overwritten each time.
-pub fn open_external(text: &str) -> std::io::Result<()> {
-    open(&format!("response.{}", guess_ext(text)), text)
+pub fn open_external(text: &str, failed: impl FnOnce(String) + Send + 'static) -> std::io::Result<()> {
+    open(&format!("response.{}", guess_ext(text)), text, failed)
 }
 
 /// Only for HTML this app rendered itself (it escapes everything): server text never goes to a browser.
-pub fn open_docs(html: &str) -> std::io::Result<()> {
-    open("preview.html", html)
+pub fn open_docs(html: &str, failed: impl FnOnce(String) + Send + 'static) -> std::io::Result<()> {
+    open("preview.html", html, failed)
 }
 
-fn open(name: &str, text: &str) -> std::io::Result<()> {
+fn open(name: &str, text: &str, failed: impl FnOnce(String) + Send + 'static) -> std::io::Result<()> {
     let dir = response_dir()?;
     // A response or a contract can hold a token, so the file is private like the projects.
     fastapiclient_core::files::create_private_dir(&dir)?;
@@ -61,7 +61,11 @@ fn open(name: &str, text: &str) -> std::io::Result<()> {
     fastapiclient_core::files::write_private(&file, text)?;
     let mut child = std::process::Command::new("xdg-open").arg(file).spawn()?;
     // Reaped on a thread, or every call would leave a zombie in this long-lived process.
-    std::thread::spawn(move || _ = child.wait());
+    std::thread::spawn(move || match child.wait() {
+        Ok(status) if status.success() => {}
+        Ok(status) => failed(format!("xdg-open exited with {status}")),
+        Err(error) => failed(error.to_string()),
+    });
     Ok(())
 }
 

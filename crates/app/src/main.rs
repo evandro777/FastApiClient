@@ -147,7 +147,11 @@ fn main() {
     if fixture_run && std::env::var("FASTAPICLIENT_PAGE").as_deref() == Ok("startup-error") {
         return show_startup_error("cannot back up settings.toml: Permission denied (os error 13)");
     }
-    let settings = match Settings::load() {
+    let settings = match if fixture_run {
+        Ok(Settings::default())
+    } else {
+        Settings::load()
+    } {
         Ok(settings) => settings,
         Err(e) => {
             eprintln!("cannot load settings safely: {e}");
@@ -563,16 +567,15 @@ fn node_changed(ui: &Main, c: &Ctx, app: &mut App, sel: Sel) {
 fn fill_body(ui: &Main, c: &Ctx) {
     flush(ui, c);
     if ui.get_testing_draft() {
-        let body = {
+        {
             let mut session = c.openapi_session.borrow_mut();
             let Some(draft) = session.draft.as_mut() else { return };
             let request = &mut draft.project.requests[0];
             if request.body != Body::None || !openapi::fill_body(draft.project.openapi.as_ref().unwrap(), request) {
                 return;
             }
-            request.body.clone()
-        };
-        editor::load_body(ui, &c.tables, &body);
+            editor::load(ui, &c.tables, &c.methods, Node::Request(request));
+        }
         show_readiness(ui, c);
         return;
     }
@@ -841,7 +844,7 @@ fn refresh(ui: &Main, c: &Ctx, reload: bool) {
             .and_then(|(pointer, doc)| Some((doc, doc.pointer(pointer)?)))
     });
     ui.set_openapi_bound_request(bound.is_some());
-    ui.set_contract_body_sample(bound.is_some_and(|(doc, operation)| openapi::body_sample(doc, operation).is_some()));
+    show_contract_body(ui, bound);
     if reload {
         ui.set_delete_error("".into());
         // Whatever was opened starts on its first tab: Params for a request, Auth for a folder or project (the
@@ -985,7 +988,7 @@ fn show_readiness(ui: &Main, c: &Ctx) {
     };
     let Some(reasons) = reasons else {
         ui.set_case_state(-1);
-        ui.set_case_reasons("".into());
+        ui.set_case_issues(ModelRc::default());
         ui.set_query_issues(list(std::iter::empty::<String>()));
         return;
     };
@@ -1007,13 +1010,21 @@ fn show_readiness(ui: &Main, c: &Ctx) {
         ui.set_query_issues(list(std::iter::empty::<String>()));
     }
     ui.set_case_state(state);
-    ui.set_case_reasons(lines.into());
+    ui.set_case_issues(ModelRc::new(VecModel::from(lines)));
+}
+
+fn show_contract_body(ui: &Main, operation: Option<(&Value, &Value)>) {
+    ui.set_contract_body_sample(
+        operation.is_some_and(|(doc, operation)| openapi::body_sample(doc, operation).is_some()),
+    );
+    let files = operation.map_or_else(Vec::new, |(doc, operation)| openapi::multipart_files(doc, operation));
+    ui.set_contract_multipart_files(files.join(", ").into());
 }
 
 /// The state number (0 ready, 1 needs values, 2 cannot send) and the reasons in words.
-fn readiness_lines(ui: &Main, reasons: &[Reason]) -> (i32, String) {
+fn readiness_lines(ui: &Main, reasons: &[Reason]) -> (i32, Vec<CaseIssue>) {
     let tr = ui.global::<Tr>();
-    let lines: Vec<String> = reasons
+    let lines = reasons
         .iter()
         .map(|reason| {
             let (kind, name) = match reason {
@@ -1031,7 +1042,21 @@ fn readiness_lines(ui: &Main, reasons: &[Reason]) -> (i32, String) {
                 Reason::Variable(name) => (11, name.as_str()),
                 Reason::QueryArray(name) => (12, name.as_str()),
             };
-            tr.invoke_case_reason(kind, name.into()).into()
+            let tab = match reason {
+                Reason::PathValue(_) | Reason::QueryValue(_) | Reason::QueryArray(_) => 0,
+                Reason::HeaderValue(_) => 1,
+                Reason::Body => 2,
+                Reason::Security => 3,
+                _ => -1,
+            };
+            CaseIssue {
+                message: tr.invoke_case_reason(kind, name.into()),
+                tab,
+                path: match reason {
+                    Reason::PathValue(name) => name.as_str().into(),
+                    _ => "".into(),
+                },
+            }
         })
         .collect();
     let state = if reasons.iter().any(Reason::blocks) {
@@ -1039,7 +1064,7 @@ fn readiness_lines(ui: &Main, reasons: &[Reason]) -> (i32, String) {
     } else {
         i32::from(!reasons.is_empty())
     };
-    (state, lines.join("\n"))
+    (state, lines)
 }
 
 fn clear_live_progress(ui: &Main, c: &Ctx) {
@@ -1372,7 +1397,13 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                 }
             };
             let error = html
-                .and_then(|html| external::open_docs(&html).map_err(|e| e.to_string()))
+                .and_then(|html| {
+                    let weak = weak.clone();
+                    external::open_docs(&html, move |error| {
+                        let _ = weak.upgrade_in_event_loop(move |ui| ui.set_docs_error(error.into()));
+                    })
+                    .map_err(|e| e.to_string())
+                })
                 .err();
             ui.set_docs_error(error.unwrap_or_default().into());
         }
@@ -1742,7 +1773,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
     });
     ui.on_transfer_complete({
         let (weak, c) = (ui.as_weak(), c.clone());
-        move |result| transfer::complete(&weak.unwrap(), &c, &result)
+        move || transfer::complete(&weak.unwrap(), &c)
     });
     ui.on_kv_edited({
         let (weak, c) = (ui.as_weak(), c.clone());
@@ -1852,7 +1883,7 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                         let mut request = saved.clone();
                         let remote = session.configure(&project.id, project, &folders, &mut request);
                         // Dependency refreshes use the saved definition and its own credentials.
-                        let cache_response = request == *saved;
+                        let cache_response = request == *saved && project.owns_response_name(saved);
                         Some((
                             key,
                             project.clone(),
@@ -1931,7 +1962,14 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                             String::new(),
                             String::new(),
                         );
-                        dialogs.ask(&weak, &view_generation, started_view, &project.id, spec.clone(), false)
+                        dialogs.ask(
+                            &weak,
+                            (&view_generation, started_view),
+                            &cancel,
+                            &project.id,
+                            spec.clone(),
+                            false,
+                        )
                     },
                     &mut |prepared| {
                         if context.load(Ordering::SeqCst) != context_generation {
@@ -1952,8 +1990,8 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                             );
                             dialogs.ask(
                                 &weak,
-                                &view_generation,
-                                started_view,
+                                (&view_generation, started_view),
+                                &cancel,
                                 &project.id,
                                 fastapiclient_core::resolve::Prompt {
                                     label: path.display().to_string(),
@@ -2009,12 +2047,15 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
                         log,
                         missing,
                     );
-                    responses.invalidate(&project, &request.name)?;
+                    if cache_for_chaining {
+                        responses.invalidate(&project, &request.name)?;
+                    } else {
+                        responses.check_current()?;
+                    }
                     http::send_cancellable_at_remote(prepared, &cancel, remote.as_deref())
                 })
                 .inspect(|r| {
-                    // Names can repeat: only the request `$response` would fetch may own the cached value.
-                    if cache_for_chaining && project.owns_response_name(&request) {
+                    if cache_for_chaining {
                         responses.store(&project, &request.name, r);
                     }
                 });
@@ -2091,9 +2132,12 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
     ui.on_open_external({
         let weak = ui.as_weak();
         move |text| {
-            let error = external::open_external(&text)
-                .err()
-                .map_or_else(String::new, |e| e.to_string());
+            let worker_ui = weak.clone();
+            let error = external::open_external(&text, move |error| {
+                let _ = worker_ui.upgrade_in_event_loop(move |ui| ui.set_open_error(error.into()));
+            })
+            .err()
+            .map_or_else(String::new, |e| e.to_string());
             if let Some(ui) = weak.upgrade() {
                 ui.set_open_error(error.into());
             }

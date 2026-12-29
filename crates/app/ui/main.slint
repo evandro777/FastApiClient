@@ -146,6 +146,7 @@ export global Tr {
         if kind == 23 { return @tr("Documentation and OpenAPI export require an OpenAPI project. Nothing was saved."); }
         if kind == 25 { return @tr("\"{}\" has an unapplied draft. Apply or discard it in Source first. Nothing was saved.", detail); }
         if kind == 26 { return @tr("The contract of \"{}\" uses an unsupported OpenAPI version. Nothing was saved.", detail); }
+        if kind == 27 { return @tr("\"{}\" would exceed the 16 MiB import limit. Nothing was saved.", detail); }
         if kind == 24 { return @tr("Could not open the HTML documentation in a browser: {}", detail); }
         if kind == 1 { return @tr("Saved to {}", detail); }
         if kind == 2 { return @tr("Imported the project \"{}\".", detail); }
@@ -200,12 +201,49 @@ export global Tr {
     }
 }
 
-// Why a case cannot be sent, one reason per line. A long list scrolls, and "Show all" opens it whole in a popup, so
-// a short window keeps its editor.
+export struct CaseIssue { message: string, tab: int, path: string }
+
+component IssueList inherits VerticalLayout {
+    in property <[CaseIssue]> issues;
+    callback fix(int, string);
+    alignment: start;
+    for issue in root.issues: Rectangle {
+        height: message.preferred-height;
+        border-width: keys.has-focus ? 1px : 0px;
+        border-color: Palette.accent-background;
+        message := Text {
+            width: parent.width;
+            text: issue.message;
+            wrap: word-wrap;
+            color: issue.tab >= 0 ? (keys.has-focus || action.has-hover ? Palette.accent-background : Family.info)
+                : Palette.foreground;
+        }
+        keys := FocusScope {
+            enabled: issue.tab >= 0;
+            accessible-role: button;
+            accessible-label: issue.message;
+            accessible-action-default => { if issue.tab >= 0 { root.fix(issue.tab, issue.path); } }
+            key-pressed(event) => {
+                if event.text == Key.Return || event.text == " " {
+                    root.fix(issue.tab, issue.path);
+                    return accept;
+                }
+                return reject;
+            }
+            action := TouchArea {
+                enabled: issue.tab >= 0;
+                mouse-cursor: pointer;
+                clicked => { root.fix(issue.tab, issue.path); }
+            }
+        }
+    }
+}
+
 component Reasons inherits HorizontalLayout {
-    in property <string> text;
+    in property <[CaseIssue]> issues;
     in property <length> limit;
     in property <length> popup-limit;
+    callback fix(int, string);
     horizontal-stretch: 1;
     spacing: 6px;
     view := ScrollView {
@@ -213,14 +251,14 @@ component Reasons inherits HorizontalLayout {
         min-width: 0px;
         height: min(root.limit, all.preferred-height);
         content-height: all.preferred-height;
-        all := Text {
+        all := IssueList {
             // Without a position a ScrollView child is centred, which hides the first line.
             x: 0px;
             y: 0px;
             width: view.visible-width;
             height: self.preferred-height;
-            text: root.text;
-            wrap: word-wrap;
+            issues: root.issues;
+            fix(tab, path) => { root.fix(tab, path); }
         }
     }
     // Hidden rather than removed for a short list: adding it would change the width the height is measured from.
@@ -252,14 +290,14 @@ component Reasons inherits HorizontalLayout {
                 width: parent.width - 24px;
                 height: parent.height - 24px;
                 content-height: whole.preferred-height;
-                whole := Text {
+                whole := IssueList {
                     x: 0px;
                     y: 0px;
                     // Narrower than the view, to stay clear of its scroll bar.
                     width: root.width - 40px;
                     height: self.preferred-height;
-                    text: root.text;
-                    wrap: word-wrap;
+                    issues: root.issues;
+                    fix(tab, path) => { root.fix(tab, path); popup.close(); }
                 }
             }
         }
@@ -738,10 +776,21 @@ export component Main inherits Window {
     in property <bool> openapi-bound-request: false;
     // The bound case's operation has a body to start from.
     in property <bool> contract-body-sample;
+    in property <string> contract-multipart-files;
     callback fill-body();
     // -1 not a bound case, 0 ready, 1 needs values, 2 cannot send
     in property <int> case-state: -1;
-    in property <string> case-reasons;
+    in property <[CaseIssue]> case-issues;
+    property <string> issue-path;
+    property <int> issue-tab: -1;
+    Timer {
+        interval: 1ms;
+        running: root.issue-tab >= 0;
+        triggered => {
+            root.tab = root.issue-tab;
+            root.issue-tab = -1;
+        }
+    }
     in property <[string]> query-issues;
     in property <[KeyValueRow]> path-rows;
     callback path-edited(int, string);
@@ -938,7 +987,7 @@ export component Main inherits Window {
     // Rust sets a default path and clears the last message before the dialog opens.
     callback transfer-prepare(int);
     callback transfer-run();
-    callback transfer-complete(string);
+    callback transfer-complete();
     callback transfer-browse();
     callback transfer-open-html();
     callback export-toggled(int, bool);
@@ -1831,10 +1880,14 @@ export component Main inherits Window {
                         font-weight: Family.section-weight;
                         vertical-alignment: top;
                     }
-                    if root.case-reasons != "": Reasons {
-                        text: root.case-reasons;
+                    if root.case-issues.length > 0: Reasons {
+                        issues: root.case-issues;
                         limit: root.height < 660px ? 40px : 76px;
                         popup-limit: root.height - 32px;
+                        fix(tab, path) => {
+                            root.issue-path = path;
+                            root.issue-tab = tab;
+                        }
                     }
                 }
                 if root.selected-kind == 2 && root.warning-vars != "": HorizontalLayout {
@@ -1922,7 +1975,7 @@ export component Main inherits Window {
                             spacing: 4px;
                             padding-bottom: 8px;
                             Text { text: @tr("Path values"); color: Family.muted; }
-                            ScrollView {
+                            path-scroll := ScrollView {
                                 // A short window keeps room for the query table below; the rows scroll.
                                 height: min(root.height < 660px ? 1 : 3, root.path-rows.length) * 36px;
                                 VerticalLayout {
@@ -1937,7 +1990,18 @@ export component Main inherits Window {
                                             overflow: elide;
                                             vertical-alignment: center;
                                         }
-                                        VarLineEdit {
+                                        path-field := VarLineEdit {
+                                            // Wait for the Params tab and the field to attach to the window.
+                                            Timer {
+                                                interval: 1ms;
+                                                running: root.issue-path != "" && root.issue-path == row.key;
+                                                triggered => {
+                                                    path-scroll.content-y = -min(i * 36px,
+                                                        max(0px, root.path-rows.length * 36px - 4px - path-scroll.visible-height));
+                                                    path-field.focus-field();
+                                                    root.issue-path = "";
+                                                }
+                                            }
                                             var-names: root.var-names;
                                             text: row.value;
                                             placeholder-text: @tr("Enter a path value");
@@ -1962,6 +2026,11 @@ export component Main inherits Window {
                         }
                         if root.tab == 2 && root.selected-kind == 2: VerticalLayout {
                             spacing: 8px;
+                            if root.contract-multipart-files != "" && (root.body-type == 0 || root.body-type == 1): Text {
+                                text: @tr("Multipart file fields require a prepared body: {}.", root.contract-multipart-files);
+                                color: Family.warning;
+                                wrap: word-wrap;
+                            }
                             if root.body-type != 3 && root.body-type != 4: HorizontalLayout {
                                 alignment: start;
                                 ComboBox {

@@ -174,6 +174,11 @@ fn review(ui: &Main, c: &Ctx) {
         }
         let reasons = openapi::readiness(&next, &folders, new);
         let (case_state, text) = readiness_lines(ui, &reasons);
+        let text = text
+            .iter()
+            .map(|issue| issue.message.as_str())
+            .collect::<Vec<_>>()
+            .join("\n");
         lines.push(tr.invoke_step_state(case_state, text.into()).into());
     }
     state.set_review(lines.join("\n\n").into());

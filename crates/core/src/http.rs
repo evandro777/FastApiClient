@@ -144,6 +144,10 @@ pub struct CancelHandle {
 }
 
 impl CancelHandle {
+    pub fn is_cancelled(&self) -> bool {
+        self.cancelled.load(Ordering::SeqCst)
+    }
+
     pub fn cancel(&self) {
         self.cancelled.store(true, Ordering::SeqCst);
         let agent = self.agent.lock().unwrap().clone();
@@ -242,7 +246,14 @@ impl Vars<'_, '_> {
 
     fn url(&mut self, request: &Request, preserve_unresolved: bool) -> String {
         // Resolve first: '#' can be a literal prompt argument or part of an environment's URL.
-        let mut template = request.url.clone();
+        let route = request.openapi_operation.as_deref().map(|pointer| {
+            crate::openapi::templated(&crate::openapi::route_of(pointer), &request.openapi_path_parameters)
+        });
+        let (base, mut template) = match route.as_deref() {
+            Some(route) if let Some(base) = request.url.strip_suffix(route) => (base, route.to_owned()),
+            Some(_) => (request.url.as_str(), String::new()),
+            None => ("", request.url.clone()),
+        };
         let path_values: Vec<(String, String)> = request
             .openapi_path_parameters
             .iter()
@@ -254,6 +265,7 @@ impl Vars<'_, '_> {
                 (expression, marker)
             })
             .collect();
+        template.insert_str(0, base);
         let mut url = self.sub(&template);
         for (name, (expression, marker)) in request.openapi_path_parameters.iter().zip(path_values) {
             let own = request
@@ -278,28 +290,39 @@ impl Vars<'_, '_> {
         if let Some(fragment) = fragment {
             url.truncate(fragment);
         }
-        let csv_names = crate::openapi::csv_query_names(self.project.openapi.as_ref(), request);
-        let query = if csv_names.is_empty() {
+        let mut csv_parameters = crate::openapi::csv_query_parameters(self.project.openapi.as_ref(), request);
+        let query = if csv_parameters.is_empty() {
             form_urlencoded(&self.pairs(&request.query))
         } else {
             let mut parts = Vec::new();
+            let mut invalid_array = false;
             for row in request.query.iter().filter(|row| row.enabled && !row.key.is_empty()) {
                 let key = encode(&self.sub(&row.key));
                 let value = self.sub(&row.value);
-                if !csv_names.contains(&row.key) {
+                if let Some((_, required)) = csv_parameters.iter_mut().find(|(name, _)| *name == row.key) {
+                    if let Some(items) = crate::openapi::csv_values(&value) {
+                        if !items.is_empty() {
+                            let value = items.iter().map(|item| encode(item)).collect::<Vec<_>>().join(",");
+                            parts.push(format!("{key}={value}"));
+                            *required = false;
+                        }
+                    } else if !value.trim().is_empty() {
+                        if preserve_unresolved {
+                            parts.push(format!("{key}={}", encode(&value)));
+                        } else {
+                            invalid_array = true;
+                        }
+                    }
+                } else {
                     parts.push(format!("{key}={}", encode(&value)));
-                } else if let Some(items) = crate::openapi::csv_values(&value) {
-                    if !items.is_empty() {
-                        let value = items.iter().map(|item| encode(item)).collect::<Vec<_>>().join(",");
-                        parts.push(format!("{key}={value}"));
-                    }
-                } else if !value.trim().is_empty() {
-                    if preserve_unresolved {
-                        parts.push(format!("{key}={}", encode(&value)));
-                    } else if self.stale.is_empty() && self.error.is_none() {
-                        self.error = Some(Error::OpenApiValues);
-                    }
                 }
+            }
+            if !preserve_unresolved
+                && self.stale.is_empty()
+                && self.error.is_none()
+                && (invalid_array || csv_parameters.iter().any(|(_, required)| *required))
+            {
+                self.error = Some(Error::OpenApiValues);
             }
             parts.join("&")
         };
@@ -479,17 +502,7 @@ pub fn prepare_interactive<'p>(
         .chain(std::iter::once(request.headers.as_slice()))
         .collect();
     // Resolve names before choosing winners; overridden values must not prompt or fetch dependencies.
-    let mut named: Vec<KeyValue> = vec![];
-    for mut header in header_chain
-        .iter()
-        .flat_map(|list| list.iter())
-        .filter(|header| header.enabled && !header.key.is_empty())
-        .cloned()
-    {
-        header.key = v.sub(&header.key);
-        named.retain(|old| !old.key.eq_ignore_ascii_case(&header.key));
-        named.push(header);
-    }
+    let named = crate::resolve::merge_headers_with(&header_chain, |name| v.sub(name));
     if let Some(error) = v.error.take() {
         return Err(error);
     }
@@ -505,6 +518,14 @@ pub fn prepare_interactive<'p>(
             },
             v.stale,
         ));
+    }
+    if header_chain
+        .iter()
+        .flat_map(|list| list.iter())
+        .any(|header| header.enabled && header.key.contains("{{"))
+        && !crate::openapi::readiness_with_headers(project, folders, request, &named, false).is_empty()
+    {
+        return Err(Error::OpenApiValues);
     }
     // A multipart boundary must match the body, so a hand-written Content-Type cannot stay there.
     let mut headers: Vec<_> = named
@@ -1658,6 +1679,81 @@ mod tests {
         assert_eq!(
             prepare(&project, &[], &request).unwrap().url,
             "https://api.example.test/records/a%2Fb"
+        );
+    }
+
+    #[test]
+    fn openapi_path_values_do_not_replace_variables_in_the_base() {
+        let mut project = project_with_host("east");
+        project.openapi = Some(json!({"paths": {"/items/{host}": {"get": {}}}}));
+        let request = Request {
+            url: "https://{{host}}.example.test/items/{{host}}".into(),
+            openapi_operation: Some("/paths/~1items~1{host}/get".into()),
+            openapi_path_parameters: vec!["host".into()],
+            openapi_path_values: vec![KeyValue::new("host", "west")],
+            ..Request::default()
+        };
+        assert_eq!(
+            prepare(&project, &[], &request).unwrap().url,
+            "https://east.example.test/items/west"
+        );
+    }
+
+    #[test]
+    fn openapi_readiness_uses_resolved_header_names_and_winning_values() {
+        let mut project = project_with_host("X-Tenant");
+        project.openapi = Some(json!({"paths": {"/items": {"get": {"parameters": [
+            {"name": "X-Tenant", "in": "header", "required": true, "schema": {"type": "string"}}
+        ]}}}}));
+        project.headers.push(KeyValue::new("X-Tenant", "inherited"));
+        let mut request = Request {
+            url: "https://example.test/items".into(),
+            openapi_operation: Some("/paths/~1items/get".into()),
+            headers: vec![KeyValue::new("{{host}}", "")],
+            ..Request::default()
+        };
+        assert!(matches!(prepare(&project, &[], &request), Err(Error::OpenApiValues)));
+        request.headers[0].value = "chosen".into();
+        assert!(
+            prepare(&project, &[], &request)
+                .unwrap()
+                .headers
+                .contains(&("X-Tenant".into(), "chosen".into()))
+        );
+        project.headers.clear();
+        request.headers[0].key = "{{ $prompt('Header') }}".into();
+        assert!(crate::openapi::readiness(&project, &[], &request).is_empty());
+        let cache = Responses::default();
+        let result = prepare_interactive(
+            &project,
+            &[],
+            &request,
+            &cache,
+            |_| true,
+            Some(&mut |_| Ok("X-Other".into())),
+        );
+        assert!(matches!(result, Err(Error::OpenApiValues)));
+    }
+
+    #[test]
+    fn a_required_query_array_must_have_items_after_substitution() {
+        let mut project = project_with_host("example.test");
+        project.openapi = Some(json!({"paths": {"/items": {"get": {"parameters": [
+            {"name": "filters", "in": "query", "required": true, "explode": false,
+             "schema": {"type": "array", "items": {"type": "string"}}}
+        ]}}}}));
+        let request = Request {
+            url: "https://example.test/items".into(),
+            openapi_operation: Some("/paths/~1items/get".into()),
+            query: vec![KeyValue::new("filters", "{{filters}}")],
+            ..Request::default()
+        };
+        project.environments[0].values["filters"] = json!([]);
+        assert!(matches!(prepare(&project, &[], &request), Err(Error::OpenApiValues)));
+        project.environments[0].values["filters"] = json!(["a,b", "c"]);
+        assert_eq!(
+            prepare(&project, &[], &request).unwrap().url,
+            "https://example.test/items?filters=a%2Cb,c"
         );
     }
 

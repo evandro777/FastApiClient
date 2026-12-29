@@ -933,7 +933,7 @@ mod tests {
                 "post":{"requestBody":{"required":true,"content":{"application/json":{"example":{"name":"Mimi"}}}},
                     "responses":{"200":{"description":"No example"},"201":{"description":"Created","content":{"application/json":{"examples":{"first":{"value":{"ok":true}},"second":{"value":false}}}}},"400":{"description":"Error","content":{"application/json":{"example":{"error":"bad"}}}}}}}}});
         let html = render(&doc);
-        assert!(html.contains("<summary>About this API</summary><div><p>Long introduction"));
+        assert!(html.contains("<div class=\"api-description\"><p>Long introduction"));
         assert!(html.contains("href=\"#api-servers\"") && html.contains("href=\"#api-security\""));
         assert!(html.contains("<summary>Path parameters</summary>"));
         assert!(html.contains("<summary>Technical details</summary>"));

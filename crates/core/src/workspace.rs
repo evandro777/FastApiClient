@@ -3,7 +3,7 @@
 use std::collections::HashMap;
 
 use crate::{
-    model::{Environment, Folder, Project, Request},
+    model::{Auth, Environment, Folder, Project, Request},
     openapi,
 };
 
@@ -75,48 +75,49 @@ fn bound<'a>(p: &Project, r: &'a Request) -> Option<&'a str> {
     (!path.is_empty() && openapi::METHODS.contains(&method)).then_some(pointer)
 }
 
-/// A folder whose requests are all listed under their operations and that sets nothing of its own.
-fn only_cases(p: &Project, folder: usize) -> bool {
-    let below: Vec<&Folder> = (0..p.folders.len())
-        .filter(|&i| p.folder_chain(i).contains(&folder))
-        .map(|i| &p.folders[i])
-        .collect();
-    let own = Folder::default();
-    below.iter().any(|f| !f.requests.is_empty())
-        && below
-            .iter()
-            .all(|f| f.headers == own.headers && f.auth == own.auth && f.requests.iter().all(|r| bound(p, r).is_some()))
-}
-
-/// Emits the folders whose parent is `parent` (`None`: the top level), each followed by its subfolders and then its
-/// requests. A dangling `parent` index shows the folder at the top level instead of hiding it. Each folder has one
-/// parent, so a walk from the top cannot loop; a folder caught in a hand-made cycle is simply not reached.
-/// Cases of a contract operation are listed under it, not here.
+/// Emits each folder, its subfolders, then its loose requests. Drops a subtree when all its requests are
+/// listed under operations and none of its folders has its own headers or auth.
 fn walk(
     p: &Project,
-    parent: Option<usize>,
+    children: &[Vec<usize>],
+    siblings: &[usize],
     depth: u8,
-    row: &mut impl FnMut(Option<usize>, Option<usize>, Kind, u8, &str, &str),
-) {
-    let at_top = |f: &Folder| f.parent.is_none_or(|i| i >= p.folders.len());
-    for (fi, f) in p.folders.iter().enumerate() {
-        if ((parent.is_none() && at_top(f)) || (parent.is_some() && f.parent == parent && parent != Some(fi)))
-            && !only_cases(p, fi)
+    rows: &mut Vec<TreeItem>,
+    item: &impl Fn(Option<usize>, Option<usize>, Kind, u8, &str, &str) -> TreeItem,
+) -> (bool, bool) {
+    let mut has_requests = false;
+    let mut has_loose_content = false;
+    let child_depth = depth.saturating_add(1);
+    for &fi in siblings {
+        let folder = &p.folders[fi];
+        let start = rows.len();
+        rows.push(item(Some(fi), None, Kind::Folder, depth, &folder.name, ""));
+        let (nested_requests, nested_loose) = walk(p, children, &children[fi], child_depth, rows, item);
+        let folder_has_requests = nested_requests || !folder.requests.is_empty();
+        let mut folder_has_loose_content = nested_loose || !folder.headers.is_empty() || folder.auth != Auth::Inherit;
+        for (ri, request) in folder
+            .requests
+            .iter()
+            .enumerate()
+            .filter(|(_, r)| bound(p, r).is_none())
         {
-            row(Some(fi), None, Kind::Folder, depth, &f.name, "");
-            walk(p, Some(fi), depth.saturating_add(1), row);
-            for (ri, r) in f.requests.iter().enumerate().filter(|(_, r)| bound(p, r).is_none()) {
-                row(
-                    Some(fi),
-                    Some(ri),
-                    Kind::Request,
-                    depth.saturating_add(1),
-                    &r.name,
-                    &r.method,
-                );
-            }
+            folder_has_loose_content = true;
+            rows.push(item(
+                Some(fi),
+                Some(ri),
+                Kind::Request,
+                child_depth,
+                &request.name,
+                &request.method,
+            ));
         }
+        if folder_has_requests && !folder_has_loose_content {
+            rows.truncate(start);
+        }
+        has_requests |= folder_has_requests;
+        has_loose_content |= folder_has_loose_content;
     }
+    (has_requests, has_loose_content)
 }
 
 #[derive(Default)]
@@ -580,12 +581,14 @@ impl Workspace {
             }
             let depth = u8::from(!operations.is_empty());
             let mut unbound = vec![];
-            let mut row = |folder, request, kind, depth, text: &str, method: &str| {
-                unbound.push(item(folder, request, kind, depth, text, method));
-            };
-            walk(p, None, depth, &mut row);
+            let root = p.folders.len();
+            let mut children = vec![vec![]; root + 1];
+            for (index, folder) in p.folders.iter().enumerate() {
+                children[folder.parent.filter(|&parent| parent < root).unwrap_or(root)].push(index);
+            }
+            walk(p, &children, &children[root], depth, &mut unbound, &item);
             for (ri, r) in p.requests.iter().enumerate().filter(|(_, r)| bound(p, r).is_none()) {
-                row(None, Some(ri), Kind::Request, depth, &r.name, &r.method);
+                unbound.push(item(None, Some(ri), Kind::Request, depth, &r.name, &r.method));
             }
             if !operations.is_empty() && !unbound.is_empty() {
                 out.push(item(None, None, Kind::Unbound, 0, "", ""));

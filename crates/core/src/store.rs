@@ -1,11 +1,12 @@
 //! One JSON file per project under `<data dir>/projects/`.
 use std::{
-    fs, io,
+    fs,
+    io::{self, Read},
     path::{Path, PathBuf},
 };
 
 use crate::{
-    files::{backup_path, create_private_dir, write_atomic},
+    files::{backup_path, create_private_dir, open_regular, write_atomic},
     model::Project,
     settings::data_dir,
 };
@@ -44,20 +45,26 @@ fn save_in(dir: &Path, project: &Project) -> io::Result<()> {
 /// Sorted by name. An invalid file is renamed to `.bad` (never overwritten, never silently dropped) and skipped.
 fn load_all_in(dir: &Path) -> (Vec<Project>, Vec<String>, Vec<String>) {
     // Projects hold tokens and passwords: a folder made by an older version (0755) is closed to other users now.
-    let _ = create_private_dir(dir);
-    let Ok(entries) = fs::read_dir(dir) else {
-        return (vec![], vec![], vec![]);
+    let entries = match create_private_dir(dir).and_then(|()| fs::read_dir(dir)) {
+        Ok(entries) => entries,
+        Err(error) => return (vec![], vec![format!("{} ({error})", dir.display())], vec![]),
     };
     remove_dead_temp_files(dir);
     let mut unreadable = vec![];
     let mut moved = vec![];
     let mut out: Vec<Project> = entries
-        .flatten()
-        .map(|e| e.path())
-        .filter(|p| p.extension().is_some_and(|x| x == "json"))
-        .filter_map(|path| {
+        .filter_map(|entry| {
+            let path = entry
+                .inspect_err(|error| unreadable.push(format!("{} ({error})", dir.display())))
+                .ok()?
+                .path();
+            if !path.extension().is_some_and(|extension| extension == "json") {
+                return None;
+            }
             // A read error (permissions, I/O) is not proof the file is bad: leave it in place instead of hiding it.
-            let text = fs::read_to_string(&path)
+            let mut text = String::new();
+            open_regular(&path)
+                .and_then(|mut file| file.read_to_string(&mut text))
                 .inspect_err(|e| {
                     eprintln!("cannot read {}: {e}", path.display());
                     unreadable.push(path.file_name().unwrap_or_default().to_string_lossy().into_owned());
@@ -134,6 +141,33 @@ mod tests {
         let dir = std::env::temp_dir().join(format!("fac-store-{}", crate::model::new_id()));
         fs::create_dir_all(&dir).unwrap();
         dir
+    }
+
+    #[test]
+    fn a_project_directory_that_cannot_be_opened_is_reported() {
+        let dir = temp_dir();
+        let projects = dir.join("projects");
+        assert!(load_all_in(&projects).1.is_empty());
+        fs::remove_dir(&projects).unwrap();
+        fs::write(&projects, "a regular file").unwrap();
+        let (loaded, unreadable, moved) = load_all_in(&projects);
+        assert!(loaded.is_empty());
+        assert!(moved.is_empty());
+        assert_eq!(unreadable.len(), 1);
+        assert!(unreadable[0].contains("projects"));
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
+    fn nonregular_project_entries_are_reported_and_kept() {
+        let dir = temp_dir();
+        let entry = dir.join("folder.json");
+        fs::create_dir(&entry).unwrap();
+        let (loaded, unreadable, moved) = load_all_in(&dir);
+        assert!(loaded.is_empty() && moved.is_empty());
+        assert_eq!(unreadable, ["folder.json"]);
+        assert!(entry.is_dir());
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

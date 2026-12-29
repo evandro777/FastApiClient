@@ -49,6 +49,7 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
     assert!(ui.get_request_filter().is_empty());
     assert_eq!(c.tree.row_count(), 1);
 
+    native_transfer(&ui, &c, events);
     creation(&ui, &c);
     contract_drafts(&ui, &c);
     operation_tabs(&ui, &c, events);
@@ -150,6 +151,21 @@ pub fn send_and_filter(events: &Receiver<Box<dyn FnOnce() + Send>>) {
         11,
         "a question that was never shown must be reported"
     );
+    ui.invoke_send();
+    for _ in 0..2 {
+        events
+            .recv_timeout(Duration::from_secs(10))
+            .expect("preparing and prompt phases")();
+    }
+    let queued = events.recv_timeout(Duration::from_secs(10)).expect("queued prompt");
+    ui.invoke_cancel_send();
+    queued();
+    assert!(!ui.get_prompt_open());
+    assert!(!ui.get_sending());
+    events
+        .recv_timeout(Duration::from_secs(10))
+        .expect("cancelled send completion")();
+
     ui.invoke_send();
     pump(&|| ui.get_prompt_open());
     let generation = c.generation.load(Ordering::SeqCst);
@@ -553,6 +569,7 @@ fn failed_manual_refresh(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() 
         url: format!("http://{}", listener.local_addr().unwrap()),
         ..Default::default()
     });
+    project.requests.push(project.requests[0].clone());
     let response = Response {
         status: 200,
         reason: "OK".into(),
@@ -567,7 +584,7 @@ fn failed_manual_refresh(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() 
     c.app.borrow_mut().ws.select(Sel {
         project: 0,
         folder: None,
-        request: Some(0),
+        request: Some(1),
     });
     refresh(ui, c, true);
     let server = std::thread::spawn(move || {
@@ -587,6 +604,24 @@ fn failed_manual_refresh(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() 
     assert!(!ui.get_has_response());
     assert_ne!(ui.get_error_kind(), -1);
     assert!(matches!(
+        c.responses.lookup(&project, "$response('Token', '$.access_token')", true),
+        Lookup::Value(value) if value == "old"
+    ));
+    c.app.borrow_mut().ws.select(Sel {
+        project: 0,
+        folder: None,
+        request: Some(0),
+    });
+    refresh(ui, c, true);
+    ui.invoke_send();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while ui.get_sending() {
+        events
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .expect("owner refresh completion")();
+    }
+    assert_ne!(ui.get_error_kind(), -1);
+    assert!(matches!(
         c.responses
             .lookup(&project, "$response('Token', '$.access_token')", true),
         Lookup::Stale(_)
@@ -595,6 +630,49 @@ fn failed_manual_refresh(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() 
         c.responses.lookup(&project, "$response('Other', '$.access_token')", true),
         Lookup::Value(value) if value == "old"
     ));
+}
+
+fn native_transfer(ui: &Main, c: &Ctx, events: &Receiver<Box<dyn FnOnce() + Send>>) {
+    let dir = std::env::temp_dir().join(format!("fac-native-{}", fastapiclient_core::model::new_id()));
+    std::fs::create_dir(&dir).unwrap();
+    let original = std::mem::replace(&mut c.app.borrow_mut().ws, Workspace::new(vec![Project::new("Backup")]));
+    refresh(ui, c, true);
+    ui.invoke_transfer_prepare(0);
+    ui.set_transfer_open(true);
+    ui.set_transfer_path(dir.to_string_lossy().as_ref().into());
+    ui.invoke_transfer_run();
+    assert_eq!(ui.get_transfer_kind(), 1);
+    let file = dir.join("Backup.fastapiclient.json");
+
+    ui.invoke_transfer_prepare(1);
+    ui.set_transfer_path(file.to_string_lossy().as_ref().into());
+    ui.invoke_transfer_run();
+    let deadline = std::time::Instant::now() + Duration::from_secs(10);
+    while ui.get_transfer_picking() {
+        events
+            .recv_timeout(deadline.saturating_duration_since(std::time::Instant::now()))
+            .expect("native import completion")();
+    }
+    assert_eq!(ui.get_transfer_kind(), 2);
+    assert_eq!(c.app.borrow().ws.projects.len(), 2);
+    std::fs::remove_file(&file).unwrap();
+
+    let mut project = Project::new("Oversized");
+    project.requests.push(fastapiclient_core::model::Request {
+        url: "x".repeat(16 * 1024 * 1024),
+        ..Default::default()
+    });
+    c.app.borrow_mut().ws = Workspace::new(vec![project]);
+    refresh(ui, c, true);
+    ui.invoke_transfer_prepare(0);
+    ui.set_transfer_path(dir.to_string_lossy().as_ref().into());
+    ui.invoke_transfer_run();
+    assert_eq!(ui.get_transfer_kind(), 27);
+    assert_eq!(std::fs::read_dir(&dir).unwrap().count(), 0);
+    std::fs::remove_dir(&dir).unwrap();
+    ui.set_transfer_open(false);
+    c.app.borrow_mut().ws = original;
+    refresh(ui, c, true);
 }
 
 fn creation(ui: &Main, c: &Ctx) {

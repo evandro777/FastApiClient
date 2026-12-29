@@ -119,8 +119,9 @@ fn sync_operation(ui: &Main, c: &Ctx) -> bool {
             let after = document.map_or_else(Vec::new, openapi::operations);
             let before = project.openapi.as_ref().map_or_else(Vec::new, openapi::operations);
             let operation = if draft_only.is_empty() {
-                applied
-                    .and_then(|pointer| contract::resolve_operation(&project.openapi_moves, &before, &after, pointer))
+                applied.and_then(|pointer| {
+                    contract::OperationMatches::new(&before, &after).resolve(&project.openapi_moves, pointer)
+                })
             } else {
                 after.iter().find(|operation| operation.pointer == draft_only.as_str())
             };
@@ -476,6 +477,17 @@ fn source_offset(text: &str, path: &str) -> Option<usize> {
         }
         return None;
     }
+    if let Some((route, tail)) = path.strip_prefix("#.paths[").and_then(|path| path.split_once(']')) {
+        let keys = ["paths".to_owned(), route.to_owned()]
+            .into_iter()
+            .chain(
+                tail.split(['.', '[', ']'])
+                    .filter(|key| !key.is_empty())
+                    .map(str::to_owned),
+            )
+            .collect::<Vec<_>>();
+        return contextual_source_offset(text, &keys);
+    }
     let candidates = path
         .split(['.', '[', ']'])
         .filter(|part| !part.is_empty() && !part.starts_with('#') && !part.starts_with('/'))
@@ -493,7 +505,9 @@ fn source_offset(text: &str, path: &str) -> Option<usize> {
 }
 
 fn contextual_source_offset(text: &str, path: &[String]) -> Option<usize> {
-    source_path_offset(text, path, false)
+    (2..=path.len())
+        .rev()
+        .find_map(|len| source_path_offset(text, &path[..len], false))
 }
 
 fn source_path_offset(text: &str, path: &[String], exact: bool) -> Option<usize> {
@@ -626,7 +640,9 @@ fn missing_properties_with_repeated_names_jump_to_their_unique_parent() {
     let text = "paths:\n  /one:\n    post:\n      operationId: one\n  /two:\n    post:\n      operationId: two\n  /target:\n    post:\n      summary: no id yet\n";
     let pointer = "#/paths/~1target/post/operationId";
     let offset = source_offset(text, pointer).expect("the route identifies the missing operationId");
-    assert_eq!(offset, text.find("/target:").unwrap());
+    let method = text.rfind("post:").unwrap();
+    assert_eq!(offset, method);
+    assert_eq!(source_offset(text, "#.paths[/target].post.tags[0]"), Some(method));
 }
 
 #[cfg(test)]
@@ -857,6 +873,7 @@ fn diagnostic_model(groups: Vec<PlainGroup>) -> ModelRc<DiagnosticGroup> {
                 let warning_start = severity == 1 && !warning_section_started;
                 warning_section_started |= severity == 1;
                 let (title, detail) = friendly_path(&path);
+                let tag_path = detail.split(" › ").next() == Some("tags");
                 DiagnosticGroup {
                     title: title.into(),
                     detail: detail.into(),
@@ -868,6 +885,7 @@ fn diagnostic_model(groups: Vec<PlainGroup>) -> ModelRc<DiagnosticGroup> {
                         items
                             .into_iter()
                             .map(|(rule_id, message, offset)| Diagnostic {
+                                api_tags: tag_path && message.ends_with("not found in spec"),
                                 rule_id: rule_id.into(),
                                 message: message.replace('`', "").into(),
                                 offset,
@@ -913,6 +931,7 @@ fn field(key: String, value: &Value, renamable: bool) -> FieldRow {
             text.into()
         },
         count: count as i32,
+        summary: "".into(),
         long,
         renamable,
     }
@@ -1050,12 +1069,37 @@ fn show_node(ui: &Main, c: &Ctx) {
         // Keys go into pointers, so rows carry them escaped.
         Some(Value::Object(map)) => map
             .iter()
-            .map(|(key, value)| field(contract::escape(key), value, renamable))
+            .map(|(key, value)| {
+                let mut row = field(contract::escape(key), value, renamable);
+                let summary_keys: &[_] = match pointer.as_str() {
+                    "/components/schemas" => &["title", "description", "type", "$ref"],
+                    "/components/securitySchemes" => &["description", "scheme", "type", "$ref"],
+                    _ => &[],
+                };
+                row.summary = summary_keys
+                    .iter()
+                    .find_map(|key| value.get(key)?.as_str().filter(|text| !text.trim().is_empty()))
+                    .unwrap_or("")
+                    .into();
+                row
+            })
             .collect(),
         Some(Value::Array(items)) => items
             .iter()
             .enumerate()
-            .map(|(i, value)| field(i.to_string(), value, false))
+            .map(|(i, value)| {
+                let mut row = field(i.to_string(), value, false);
+                let name = match pointer.rsplit('/').next() {
+                    Some("servers") => value.get("url"),
+                    Some("tags") => value.get("name"),
+                    _ => None,
+                };
+                if let Some(name) = name.and_then(Value::as_str).filter(|name| !name.is_empty()) {
+                    row.label = name.into();
+                    row.summary = value.get("description").and_then(Value::as_str).unwrap_or("").into();
+                }
+                row
+            })
             .collect(),
         _ => vec![],
     };
@@ -1492,8 +1536,10 @@ fn select_draft_operation(ui: &Main, c: &Ctx, pointer: &str) {
         let before = openapi::operations(project.openapi.as_ref()?);
         let (doc, _) = contract::parse(&contract::text(project)).ok()?;
         let after = openapi::operations(&doc);
+        let operations = contract::OperationMatches::new(&before, &after);
         let mut matches = before.iter().enumerate().filter(|(_, candidate)| {
-            contract::resolve_operation(&project.openapi_moves, &before, &after, &candidate.pointer)
+            operations
+                .resolve(&project.openapi_moves, &candidate.pointer)
                 .is_some_and(|operation| operation.pointer == pointer)
         });
         let (index, candidate) = matches.next()?;
@@ -1943,6 +1989,10 @@ pub fn wire(ui: &Main, c: &Ctx) {
     on!(on_open_finding, |ui, c, path, offset| {
         let state = ui.global::<ContractState>();
         if state.get_status() == 3 {
+            return;
+        }
+        if path == "#/tags" && offset < 0 {
+            go(&ui, c, "/tags");
             return;
         }
         let target = path
@@ -2404,7 +2454,7 @@ pub fn wire(ui: &Main, c: &Ctx) {
     on!(on_create, |ui, c| {
         let pointer = ui.global::<ContractState>().get_pointer().to_string();
         // Only the top-level sections can be absent: the buttons are the only way to a missing node.
-        let value = if matches!(pointer.as_str(), "/servers" | "/security") {
+        let value = if matches!(pointer.as_str(), "/servers" | "/security" | "/tags") {
             json!([])
         } else {
             json!({})

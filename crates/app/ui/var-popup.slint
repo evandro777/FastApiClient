@@ -135,6 +135,8 @@ export component VarLineEdit inherits Rectangle {
     preferred-width: le.preferred-width;
     preferred-height: le.preferred-height;
 
+    public function focus-field() { le.focus(); }
+
     function pick(name: string) {
         root.undo-text = le.text;
         root.can-undo = true;

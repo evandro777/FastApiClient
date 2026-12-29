@@ -2,7 +2,7 @@
 //! The same file is in every Fast app (FastHello holds the master): change it there and copy it to the others.
 use std::{
     fs,
-    io::{self, Write},
+    io::{self, Read, Write},
     os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt},
     path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
@@ -23,15 +23,30 @@ pub fn backup_path(path: &Path) -> PathBuf {
     }
 }
 
-/// Reads and parses `path`. A missing file gives the default; one that cannot be read (bad UTF-8, permissions) or parsed
-/// is moved to `backup_path` and the default is used, so the next save never overwrites what the user wrote.
+/// Opens input without waiting for a named pipe, then checks the opened file to avoid a race with path changes.
+pub fn open_regular(path: &Path) -> io::Result<fs::File> {
+    let file = fs::File::options().read(true).custom_flags(0o4000).open(path)?; // Linux O_NONBLOCK
+    if !file.metadata()?.is_file() {
+        return Err(io::Error::other("not a regular file"));
+    }
+    Ok(file)
+}
+
+/// A missing file gives the default. Invalid UTF-8 or syntax is backed up before using defaults.
+/// Open and I/O failures leave the input in place and prevent a save over it.
 /// The flag says the file was read and parsed (false for a missing or backed-up one).
 /// A failed backup is an error: callers must not save defaults over the original.
 pub fn read_or_backup<T: Default>(path: &Path, parse: impl FnOnce(&str) -> Result<T, String>) -> io::Result<(T, bool)> {
-    let read = match fs::read_to_string(path) {
-        Ok(text) => parse(&text).map(|v| (v, true)),
+    let mut file = match open_regular(path) {
+        Ok(file) => file,
         Err(e) if e.kind() == io::ErrorKind::NotFound => return Ok((T::default(), false)),
-        Err(e) => Err(e.to_string()),
+        Err(e) => return Err(e),
+    };
+    let mut text = String::new();
+    let read = match file.read_to_string(&mut text) {
+        Ok(_) => parse(&text).map(|v| (v, true)),
+        Err(e) if e.kind() == io::ErrorKind::InvalidData => Err(e.to_string()),
+        Err(e) => return Err(e),
     };
     read.or_else(|e| {
         let bad = backup_path(path);
@@ -104,6 +119,18 @@ mod tests {
 
     fn mode(p: &Path) -> u32 {
         fs::metadata(p).unwrap().permissions().mode() & 0o777
+    }
+
+    #[test]
+    fn settings_recovery_leaves_nonregular_inputs_in_place() {
+        let dir = temp_dir("nonregular");
+        let settings = dir.join("settings.toml");
+        fs::create_dir(&settings).unwrap();
+        let result = read_or_backup::<String>(&settings, |text| Ok(text.to_owned()));
+        assert!(result.unwrap_err().to_string().contains("regular file"));
+        assert!(settings.is_dir());
+        assert_eq!(fs::read_dir(&dir).unwrap().count(), 1);
+        fs::remove_dir_all(dir).unwrap();
     }
 
     #[test]

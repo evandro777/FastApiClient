@@ -339,25 +339,44 @@ fn skeleton<'a>(document: &'a Value, schema: &'a Value, seen: &mut Vec<&'a str>,
     })
 }
 
-/// A body to start a case from, with its media type: the contract's example, or else the shape of its JSON schema.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum SampleKind {
+    Json,
+    Xml,
+    FormUrl,
+    FormData,
+}
+
+/// A body to start a case from, with its media type: the contract's example, or else the shape of its schema.
 /// Contract text never becomes a template, so anything holding `{{` gives no sample.
 pub fn body_sample(document: &Value, operation: &Value) -> Option<(String, Body)> {
     let content = local(document, operation.get("requestBody")?)
         .get("content")?
         .as_object()?;
-    let xml = |media: &str| {
+    let rank = |media: &str| {
         let media = media.split(';').next().unwrap_or("").trim().to_ascii_lowercase();
         match media.as_str() {
-            "application/xml" => Some(true),
-            m if m == "application/json" || m.ends_with("+json") => Some(false),
+            "application/xml" => Some(SampleKind::Xml),
+            "application/x-www-form-urlencoded" => Some(SampleKind::FormUrl),
+            "multipart/form-data" => Some(SampleKind::FormData),
+            m if m == "application/json" || m.ends_with("+json") => Some(SampleKind::Json),
             _ => None,
         }
     };
-    // JSON before XML.
-    let (is_xml, media, spec) = content
+    let mut choices = content
         .iter()
-        .filter_map(|(media, spec)| Some((xml(media)?, media, spec)))
-        .min_by_key(|c| c.0)?;
+        .filter_map(|(media, spec)| Some((rank(media)?, media, spec)))
+        .collect::<Vec<_>>();
+    choices.sort_by_key(|choice| choice.0);
+    choices.into_iter().find_map(|(kind, media, spec)| {
+        if media.contains("{{") {
+            return None;
+        }
+        sample_body(document, spec, kind).map(|body| (media.clone(), body))
+    })
+}
+
+fn sample_body(document: &Value, spec: &Value, kind: SampleKind) -> Option<Body> {
     let schema = spec.get("schema");
     let named = || {
         let first = spec.get("examples")?.as_object()?.values().next()?;
@@ -367,20 +386,100 @@ pub fn body_sample(document: &Value, operation: &Value) -> Option<(String, Body)
         .get("example")
         .or_else(named)
         .or_else(|| local(document, schema?).get("example"));
-    let body = if is_xml {
-        Body::Xml(given?.as_str()?.to_owned())
+    let safe = |text: &str| crate::format::small_text(text) && !text.contains("{{");
+    if kind == SampleKind::Xml {
+        let text = given?.as_str()?;
+        return safe(text).then(|| Body::Xml(text.to_owned()));
+    }
+    let sample;
+    let value = if let Some(value) = given {
+        value
     } else {
-        let value = match given {
-            Some(value) => value.clone(),
-            None => skeleton(document, schema?, &mut vec![], &mut { crate::format::AUTO_TEXT_LIMIT })?,
+        sample = skeleton(document, schema?, &mut vec![], &mut { crate::format::AUTO_TEXT_LIMIT })?;
+        &sample
+    };
+    if kind == SampleKind::Json {
+        let text = serde_json::to_string_pretty(value).ok()?;
+        return safe(&text).then_some(Body::Json(text));
+    }
+
+    let properties = schema.and_then(|schema| local(document, schema).get("properties"));
+    let encodings = spec.get("encoding");
+    let mut budget = crate::format::AUTO_TEXT_LIMIT;
+    let mut fields = Vec::new();
+    for (key, value) in value.as_object()? {
+        let property = properties
+            .and_then(|properties| properties.get(key))
+            .map(|node| local(document, node));
+        // The built-in form encoders send text fields. A file or custom part encoding needs separate handling.
+        if property.is_some_and(|p| p.get("readOnly") == Some(&Value::Bool(true)) || file_form_field(document, p))
+            || encodings.and_then(|encodings| encodings.get(key)).is_some()
+        {
+            continue;
+        }
+        let value = match value {
+            Value::String(value) => value.clone(),
+            Value::Number(_) | Value::Bool(_) => value.to_string(),
+            _ => continue,
         };
-        Body::Json(serde_json::to_string_pretty(&value).ok()?)
+        if key.is_empty() || key.contains(['\r', '\n', '\0']) || key.contains("{{") || value.contains("{{") {
+            return None;
+        }
+        budget = budget
+            .checked_sub(key.len())?
+            .checked_sub(value.len())?
+            .checked_sub(8)?;
+        fields.push(KeyValue::new(key, &value));
+    }
+    (!fields.is_empty()).then_some(if kind == SampleKind::FormUrl {
+        Body::FormUrl(fields)
+    } else {
+        Body::FormData(fields)
+    })
+}
+
+fn binary_form_property(property: &Value) -> bool {
+    property.get("format").and_then(Value::as_str) == Some("binary")
+        || property.get("contentMediaType").is_some() && property.get("contentEncoding").is_none()
+}
+
+fn file_form_field(document: &Value, property: &Value) -> bool {
+    binary_form_property(property)
+        || property
+            .get("items")
+            .is_some_and(|item| binary_form_property(local(document, item)))
+}
+
+/// Declared multipart file fields which the text-only multipart encoder cannot fill.
+pub fn multipart_files(document: &Value, operation: &Value) -> Vec<String> {
+    let Some(content) = operation
+        .get("requestBody")
+        .map(|body| local(document, body))
+        .and_then(|body| body.get("content").and_then(Value::as_object))
+    else {
+        return vec![];
     };
-    let (Body::Json(text) | Body::Xml(text)) = &body else {
-        return None;
-    };
-    let usable = crate::format::small_text(text) && !text.contains("{{") && !media.contains("{{");
-    usable.then(|| (media.clone(), body))
+    content
+        .iter()
+        .filter(|(media, _)| {
+            media
+                .split(';')
+                .next()
+                .unwrap_or("")
+                .trim()
+                .eq_ignore_ascii_case("multipart/form-data")
+        })
+        .filter_map(|(_, media)| media.get("schema"))
+        .filter_map(|schema| local(document, schema).get("properties").and_then(Value::as_object))
+        .flat_map(|properties| properties.iter())
+        .filter(|(_, property)| {
+            let property = local(document, property);
+            property.get("readOnly") != Some(&Value::Bool(true)) && file_form_field(document, property)
+        })
+        .map(|(name, _)| name.clone())
+        .collect::<std::collections::BTreeSet<_>>()
+        .into_iter()
+        .collect()
 }
 
 /// Gives a case without a body the contract's sample, and the media type Send would not guess.
@@ -390,10 +489,11 @@ pub fn fill_body(document: &Value, request: &mut Request) -> bool {
     let Some((media, body)) = sample.filter(|_| request.body == Body::None) else {
         return false;
     };
-    let usual = if matches!(body, Body::Xml(_)) {
-        "application/xml"
-    } else {
-        "application/json"
+    let usual = match body {
+        Body::Xml(_) => "application/xml",
+        Body::FormUrl(_) => "application/x-www-form-urlencoded",
+        Body::FormData(_) => media.as_str(), // Send generates the multipart boundary.
+        _ => "application/json",
     };
     let typed = (request.headers.iter()).any(|h| h.enabled && h.key.eq_ignore_ascii_case("content-type"));
     if media != usual && !typed {
@@ -991,8 +1091,10 @@ pub fn import(text: &str) -> Result<(Project, usize, usize, usize), ImportError>
     if document.get("paths").and_then(Value::as_object).is_none() {
         return Err(ImportError::NotAProject);
     }
+    let mut names = std::collections::HashSet::new();
     for operation in operations(&document) {
-        let mut request = case(&project, &document, &operation);
+        let mut request = case(&document, &operation);
+        request.name = available_case_name(&request.name, |name| !names.insert(name.to_owned()));
         fill_body(&document, &mut request);
         project.requests.push(request);
     }
@@ -1024,14 +1126,17 @@ pub fn import(text: &str) -> Result<(Project, usize, usize, usize), ImportError>
 pub fn add_case(project: &mut Project, pointer: &str) -> Option<usize> {
     let document = project.openapi.as_ref()?;
     let operation = operations(document).into_iter().find(|o| o.pointer == pointer)?;
-    let mut request = case(project, document, &operation);
+    let mut request = case(document, &operation);
+    let nested = project.folders.iter().flat_map(|folder| &folder.requests);
+    let taken: std::collections::HashSet<&str> = project.requests.iter().chain(nested).map(|r| &*r.name).collect();
+    request.name = available_case_name(&request.name, |name| taken.contains(name));
     fill_body(document, &mut request);
     project.requests.push(request);
     Some(project.requests.len() - 1)
 }
 
 /// A new case of `operation`, seeded with the contract's examples. Apply also compares two of these.
-pub(crate) fn case(project: &Project, document: &Value, operation: &Operation) -> Request {
+pub(crate) fn case(document: &Value, operation: &Operation) -> Request {
     let &Operation {
         method,
         path,
@@ -1087,18 +1192,8 @@ pub(crate) fn case(project: &Project, document: &Value, operation: &Operation) -
             _ => {}
         }
     }
-    // `$response('name', …)` finds requests by name, so a new case must not share one.
-    let base = operation_name(spec, method, path);
-    let mut name = base.clone();
-    let mut suffix = 2;
-    let nested = project.folders.iter().flat_map(|folder| &folder.requests);
-    let taken: std::collections::HashSet<&str> = project.requests.iter().chain(nested).map(|r| &*r.name).collect();
-    while taken.contains(name.as_str()) {
-        name = format!("{base} ({suffix})");
-        suffix += 1;
-    }
     Request {
-        name,
+        name: operation_name(spec, method, path),
         method: method.to_ascii_uppercase(),
         url,
         query,
@@ -1109,6 +1204,17 @@ pub(crate) fn case(project: &Project, document: &Value, operation: &Operation) -
         openapi_server_required: server_required,
         ..Request::default()
     }
+}
+
+// `$response('name', …)` finds requests by name, so live cases need distinct names.
+fn available_case_name(base: &str, mut taken: impl FnMut(&str) -> bool) -> String {
+    let mut name = base.to_owned();
+    let mut suffix = 2;
+    while taken(&name) {
+        name = format!("{base} ({suffix})");
+        suffix += 1;
+    }
+    name
 }
 
 /// The contract as `format` ("json" or "yaml"): the original text while it is untouched and already in that format.
@@ -1234,7 +1340,7 @@ fn csv_parameter(document: &Value, parameter: &Value) -> bool {
         && items.is_some_and(|items| matches!(string(items.get("type")), "string" | "integer" | "number" | "boolean"))
 }
 
-pub(crate) fn csv_query_names(document: Option<&Value>, request: &Request) -> Vec<String> {
+pub(crate) fn csv_query_parameters(document: Option<&Value>, request: &Request) -> Vec<(String, bool)> {
     let Some(document) = document else { return vec![] };
     let Some((operation, path)) = operation_nodes(document, request.openapi_operation.as_deref()) else {
         return vec![];
@@ -1242,7 +1348,12 @@ pub(crate) fn csv_query_names(document: Option<&Value>, request: &Request) -> Ve
     path_parameters(document, path, operation)
         .into_iter()
         .filter(|parameter| csv_parameter(document, parameter))
-        .map(|parameter| string(parameter.get("name")).to_owned())
+        .map(|parameter| {
+            (
+                string(parameter.get("name")).to_owned(),
+                parameter.get("required").and_then(Value::as_bool) == Some(true),
+            )
+        })
         .collect()
 }
 
@@ -1368,6 +1479,33 @@ fn base_address(project: &Project, request: &Request, route: &str) -> Option<Rea
 
 /// Empty means ready. Requests without a binding have no contract to meet. `folders` is the chain Send inherits from.
 pub fn readiness(project: &Project, folders: &[&Folder], request: &Request) -> Vec<Reason> {
+    if project.openapi.is_none() || request.openapi_operation.is_none() {
+        return vec![];
+    }
+    let chain: Vec<&[KeyValue]> = std::iter::once(project.headers.as_slice())
+        .chain(folders.iter().map(|f| f.headers.as_slice()))
+        .chain([request.headers.as_slice()])
+        .collect();
+    let now = chrono::Local::now().fixed_offset();
+    let mut deferred_names = false;
+    let headers = crate::resolve::merge_headers_with(&chain, |key| {
+        crate::resolve::substitute_with(key, project.active_values(), &mut |name| {
+            deferred_names |=
+                crate::resolve::Prompt::parse(name).is_some() || crate::resolve::args(name, "$response").is_some();
+            crate::resolve::date_expr(name, now)
+        })
+        .0
+    });
+    readiness_with_headers(project, folders, request, &headers, deferred_names)
+}
+
+pub(crate) fn readiness_with_headers(
+    project: &Project,
+    folders: &[&Folder],
+    request: &Request,
+    headers: &[KeyValue],
+    deferred_names: bool,
+) -> Vec<Reason> {
     let (Some(document), Some(pointer)) = (project.openapi.as_ref(), request.openapi_operation.as_deref()) else {
         return vec![];
     };
@@ -1385,13 +1523,10 @@ pub fn readiness(project: &Project, folders: &[&Folder], request: &Request) -> V
     if required_body && request.body == Body::None {
         reasons.push(Reason::Body);
     }
-    // What Send would put on the wire: an inherited header counts, unless the case's own overrides it.
-    let chain: Vec<&[KeyValue]> = std::iter::once(project.headers.as_slice())
-        .chain(folders.iter().map(|f| f.headers.as_slice()))
-        .chain([request.headers.as_slice()])
-        .collect();
-    let headers = crate::resolve::merge_headers(&chain);
-    reasons.extend(security(project, folders, request, &headers, document, operation));
+    reasons.extend(
+        security(project, folders, request, headers, document, operation)
+            .filter(|reason| !deferred_names || *reason != Reason::Security),
+    );
     let route = route_of(pointer);
     // Blocks Send: the route is part of every case's URL.
     if templates(&route) {
@@ -1474,6 +1609,7 @@ pub fn readiness(project: &Project, folders: &[&Folder], request: &Request) -> V
             "header"
                 if required
                     && !ignored
+                    && !deferred_names
                     && !(headers.iter()).any(|p| p.key.eq_ignore_ascii_case(name) && supplied(project, &p.value)) =>
             {
                 reasons.push(Reason::HeaderValue(name.to_owned()));
@@ -1753,6 +1889,41 @@ mod tests {
         let case = &project.requests[0];
         assert!(case.url.starts_with("{{_openapi_server}}"), "{}", case.url);
         assert!(readiness(&project, &[], case).iter().any(Reason::blocks));
+    }
+
+    #[test]
+    fn contract_form_samples_use_text_fields_without_loading_files_or_templates() {
+        let operation = serde_json::json!({"requestBody": {"content": {"multipart/form-data": {
+            "schema": {"properties": {
+                "photo": {"type": "string", "format": "binary"},
+                "attachments": {"type": "array", "items": {"type": "string", "format": "binary"}},
+                "label": {"type": "string", "default": "pet photo"},
+                "server": {"type": "string", "readOnly": true}
+            }}
+        }}}});
+        let document = serde_json::json!({"operation": operation});
+        let mut request = Request {
+            openapi_operation: Some("/operation".to_owned()),
+            ..Request::default()
+        };
+        assert!(fill_body(&document, &mut request));
+        assert_eq!(request.body, Body::FormData(vec![KeyValue::new("label", "pet photo")]));
+        assert!(request.headers.is_empty());
+        assert_eq!(multipart_files(&document, &operation), ["attachments", "photo"]);
+
+        let operation = |example: Value| {
+            serde_json::json!({"requestBody": {"content": {
+                "application/x-www-form-urlencoded": {"example": {"count": example}}
+            }}})
+        };
+        assert_eq!(
+            body_sample(&Value::Null, &operation(42.into())),
+            Some((
+                "application/x-www-form-urlencoded".into(),
+                Body::FormUrl(vec![KeyValue::new("count", "42")])
+            ))
+        );
+        assert!(body_sample(&Value::Null, &operation("{{token}}".into())).is_none());
     }
 
     #[test]

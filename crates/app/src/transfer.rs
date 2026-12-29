@@ -11,6 +11,7 @@ use std::{
 use fastapiclient_core::{
     contract::{self, Blocker},
     exchange::{self, ImportError},
+    files::open_regular,
     insomnia,
     model::Project,
     openapi, openapi_html,
@@ -21,17 +22,10 @@ use crate::{Ctx, ExportRow, Main, flush, refresh, save};
 
 /// Bound the read itself: metadata length can be stale or absent.
 const MAX_IMPORT: u64 = 16 * 1024 * 1024;
-static IMPORT_GENERATION: AtomicU64 = AtomicU64::new(0);
+static TRANSFER_GENERATION: AtomicU64 = AtomicU64::new(0);
 
 fn read_import(path: &Path) -> std::io::Result<String> {
-    let file = fs::OpenOptions::new()
-        .read(true)
-        // Linux O_NONBLOCK: opening a named pipe must not wait for a writer before we can reject it.
-        .custom_flags(0o4000)
-        .open(path)?;
-    if !file.metadata()?.is_file() {
-        return Err(std::io::Error::other("not a regular file"));
-    }
+    let file = open_regular(path)?;
     let mut text = String::new();
     file.take(MAX_IMPORT + 1).read_to_string(&mut text)?;
     if text.len() as u64 > MAX_IMPORT {
@@ -62,7 +56,7 @@ fn file_stem(name: &str) -> String {
 /// `mode`: 0 export, 1 import. Clears the last message; export lists the projects (the selected one ticked) and
 /// suggests the home folder, import starts on the FastApiClient format.
 pub fn prepare(ui: &Main, c: &Ctx, mode: i32) {
-    IMPORT_GENERATION.fetch_add(1, Ordering::SeqCst);
+    TRANSFER_GENERATION.fetch_add(1, Ordering::SeqCst);
     ui.set_transfer_mode(mode);
     ui.set_transfer_kind(-1);
     ui.set_transfer_format(0);
@@ -116,6 +110,7 @@ pub fn browse(ui: &Main) {
     let folder = ui.get_transfer_mode() == 0;
     let typed = expand(ui.get_transfer_path().trim());
     let weak = ui.as_weak();
+    let generation = TRANSFER_GENERATION.load(Ordering::SeqCst);
     std::thread::spawn(move || {
         let mut dialog = rfd::FileDialog::new();
         // Start where the typed path points, if that folder exists. No title or filter: the portal's own, translated
@@ -134,7 +129,10 @@ pub fn browse(ui: &Main) {
             dialog.pick_file()
         };
         let _ = slint::invoke_from_event_loop(move || {
-            let ui = weak.unwrap();
+            let Some(ui) = weak.upgrade() else { return };
+            if TRANSFER_GENERATION.load(Ordering::SeqCst) != generation || !ui.get_transfer_open() {
+                return;
+            }
             ui.set_transfer_picking(false);
             if let Some(path) = picked {
                 ui.set_transfer_path(path.display().to_string().into());
@@ -354,6 +352,9 @@ fn export(ui: &Main, c: &Ctx, dir: &Path) {
     if files.is_empty() {
         return;
     }
+    if let Some((path, _)) = files.iter().find(|(_, text)| text.len() as u64 > MAX_IMPORT) {
+        return report(ui, 27, &path.display().to_string());
+    }
     match write_all(&files) {
         Err(Failure::Exists(file)) => report(ui, 14, &file),
         Err(Failure::Io(e)) => report(ui, 5, &e),
@@ -365,89 +366,79 @@ fn export(ui: &Main, c: &Ctx, dir: &Path) {
     }
 }
 
-fn import_payload(text: &str, format: i32) -> serde_json::Value {
-    let parsed = if format == 1 {
+type Imported = (Vec<Project>, usize, Option<(usize, usize, usize)>);
+type ImportResult = Result<Imported, (i32, String)>;
+
+fn import_projects(text: &str, format: i32) -> Result<Imported, ImportError> {
+    if format == 1 {
         insomnia::import_counting(text).map(|(project, dropped)| (vec![project], dropped, None))
     } else if format == 2 {
         fastapiclient_core::openapi::import(text)
             .map(|(project, ready, missing, unsupported)| (vec![project], 0, Some((ready, missing, unsupported))))
     } else {
         exchange::import(text).map(|projects| (projects, 0, None))
-    };
-    match parsed {
-        Ok((projects, dropped, summary)) => serde_json::json!({
-            "projects": projects,
-            "dropped": dropped,
-            "summary": summary,
-            "format": format
-        }),
-        Err(ImportError::Invalid(detail)) => {
-            serde_json::json!({"kind": if format == 1 { 11 } else if format == 2 { 21 } else { 8 }, "detail": detail})
-        }
-        Err(ImportError::NotAProject) => {
-            serde_json::json!({"kind": if format == 1 { 10 } else if format == 2 { 22 } else { 7 }, "detail": ""})
-        }
-        Err(ImportError::TooNew(_)) => serde_json::json!({"kind": 9, "detail": ""}),
-        Err(ImportError::EnvironmentHeaders) => serde_json::json!({"kind": 16, "detail": ""}),
-        Err(ImportError::UnsupportedOpenApi(version)) => serde_json::json!({"kind": 19, "detail": version}),
     }
 }
 
 fn import_async(ui: &Main, path: &Path, format: i32) {
-    let generation = IMPORT_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
+    let generation = TRANSFER_GENERATION.fetch_add(1, Ordering::SeqCst) + 1;
     let weak = ui.as_weak();
     let path = path.to_owned();
+    // The UI context is thread-local. Retrieve it through the completion callback.
     ui.set_transfer_kind(-1);
     ui.set_transfer_picking(true);
     std::thread::spawn(move || {
-        let payload = match read_import(&path) {
-            Ok(text) => import_payload(&text, format),
-            Err(error) => serde_json::json!({"kind": 6, "detail": error.to_string()}),
+        let result = match read_import(&path) {
+            Ok(text) => import_projects(&text, format).map_err(|error| match error {
+                ImportError::Invalid(detail) => (
+                    match format {
+                        1 => 11,
+                        2 => 21,
+                        _ => 8,
+                    },
+                    detail,
+                ),
+                ImportError::NotAProject => (
+                    match format {
+                        1 => 10,
+                        2 => 22,
+                        _ => 7,
+                    },
+                    String::new(),
+                ),
+                ImportError::TooNew(_) => (9, String::new()),
+                ImportError::EnvironmentHeaders => (16, String::new()),
+                ImportError::UnsupportedOpenApi(version) => (19, version),
+            }),
+            Err(error) => Err((6, error.to_string())),
         };
-        let result = serde_json::to_string(&payload).unwrap_or_else(|error| {
-            serde_json::to_string(&serde_json::json!({"kind": 8, "detail": error.to_string()})).unwrap()
-        });
         let _ = slint::invoke_from_event_loop(move || {
-            if IMPORT_GENERATION.load(Ordering::SeqCst) != generation {
+            if TRANSFER_GENERATION.load(Ordering::SeqCst) != generation {
                 return;
             }
             if let Some(ui) = weak.upgrade() {
                 ui.set_transfer_picking(false);
                 if ui.get_transfer_open() {
-                    ui.invoke_transfer_complete(result.into());
+                    COMPLETED.with(|completed| completed.replace(Some(result)));
+                    ui.invoke_transfer_complete();
                 }
             }
         });
     });
 }
 
-pub fn complete(ui: &Main, c: &Ctx, result: &str) {
-    let payload: serde_json::Value = match serde_json::from_str(result) {
-        Ok(value) => value,
-        Err(error) => return report(ui, 8, &error.to_string()),
+thread_local! {
+    static COMPLETED: std::cell::RefCell<Option<ImportResult>> = const { std::cell::RefCell::new(None) };
+}
+
+pub fn complete(ui: &Main, c: &Ctx) {
+    let Some(result) = COMPLETED.with(|completed| completed.take()) else {
+        return;
     };
-    if let Some(kind) = payload.get("kind").and_then(serde_json::Value::as_i64) {
-        return report(
-            ui,
-            kind as i32,
-            payload.get("detail").and_then(serde_json::Value::as_str).unwrap_or(""),
-        );
-    }
-    let projects: Vec<Project> = match serde_json::from_value(payload["projects"].clone()) {
-        Ok(projects) => projects,
-        Err(error) => return report(ui, 8, &error.to_string()),
+    let (projects, dropped, summary) = match result {
+        Ok(imported) => imported,
+        Err((kind, detail)) => return report(ui, kind, &detail),
     };
-    let dropped = payload.get("dropped").and_then(serde_json::Value::as_u64).unwrap_or(0) as usize;
-    let summary = payload
-        .get("summary")
-        .filter(|value| !value.is_null())
-        .and_then(|value| {
-            Some((
-                value.get(0)?.as_u64()? as usize,
-                value.get(1)?.as_u64()? as usize,
-                value.get(2)?.as_u64()? as usize,
-            ))
-        });
     let count = projects.len();
     let first = projects.first().map(|p| p.name.clone()).unwrap_or_default();
     {

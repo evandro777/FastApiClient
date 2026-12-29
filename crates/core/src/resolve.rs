@@ -11,20 +11,26 @@ use crate::model::{Auth, KeyValue};
 /// as in Insomnia, it neither sends nor cancels an inherited
 /// header (imports are full of disabled rows that must not hide the project's).
 pub fn merge_headers(chain: &[&[KeyValue]]) -> Vec<KeyValue> {
+    merge_headers_with(chain, str::to_owned)
+}
+
+pub(crate) fn merge_headers_with(chain: &[&[KeyValue]], mut name: impl FnMut(&str) -> String) -> Vec<KeyValue> {
     let mut out: Vec<KeyValue> = vec![];
     for kv in chain
         .iter()
         .flat_map(|list| list.iter())
         .filter(|kv| kv.enabled && !kv.key.is_empty())
     {
+        let mut header = kv.clone();
+        header.key = name(&header.key);
         out.retain(|e| {
-            if e.key.contains("{{") || kv.key.contains("{{") {
-                e.key != kv.key
+            if e.key.contains("{{") || header.key.contains("{{") {
+                e.key != header.key
             } else {
-                !e.key.eq_ignore_ascii_case(&kv.key)
+                !e.key.eq_ignore_ascii_case(&header.key)
             }
         });
-        out.push(kv.clone());
+        out.push(header);
     }
     out
 }

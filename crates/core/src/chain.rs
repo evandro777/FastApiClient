@@ -99,7 +99,7 @@ impl Responses {
         send
     }
 
-    fn check_current(&self) -> Result<(), Error> {
+    pub fn check_current(&self) -> Result<(), Error> {
         if self
             .generations
             .iter()

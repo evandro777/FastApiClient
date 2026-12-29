@@ -288,7 +288,7 @@ impl Project {
     /// cached `$response` value, or another request's token would be used.
     pub fn owns_response_name(&self, request: &Request) -> bool {
         self.find_request(&request.name)
-            .is_some_and(|(_, found)| found == request)
+            .is_some_and(|(_, found)| std::ptr::eq(found, request))
     }
 
     pub fn active_values(&self) -> &Value {
@@ -367,7 +367,7 @@ mod tests {
         p.folders.push(Folder::default());
         p.folders.push(Folder::default());
         p.folders[0].requests.push(named("http://first"));
-        p.folders[1].requests.push(named("http://second"));
+        p.folders[1].requests.push(named("http://first"));
         assert!(p.owns_response_name(&p.folders[0].requests[0]));
         assert!(!p.owns_response_name(&p.folders[1].requests[0]));
     }

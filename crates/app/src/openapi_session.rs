@@ -246,7 +246,13 @@ fn start(ui: &Main, c: &Ctx) {
     ui.set_selected_kind(2);
     ui.set_selected_name(request.name.as_str().into());
     ui.set_openapi_bound_request(true);
-    ui.set_contract_body_sample(true);
+    crate::show_contract_body(
+        ui,
+        project
+            .openapi
+            .as_ref()
+            .and_then(|doc| Some((doc, doc.pointer(pointer.as_str())?))),
+    );
     ui.set_tab(
         if request.query.is_empty() && request.openapi_path_parameters.is_empty() && request.body != Default::default()
         {

@@ -3,7 +3,7 @@
 use enumset::EnumSet;
 use roas::validation::{Options, Validate};
 use serde_json::Value;
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use crate::{
     model::{KeyValue, Project, Request},
@@ -306,6 +306,7 @@ fn media_example_findings(document: &Value, findings: &mut Vec<Finding>) {
                                 }
                             }
                         }
+                        let mut validator = None;
                         for (name, sample) in examples {
                             *checked += 1;
                             if *checked > 200 {
@@ -319,52 +320,49 @@ fn media_example_findings(document: &Value, findings: &mut Vec<Finding>) {
                                 }
                                 break;
                             }
-                            if schema_has_external_refs(schema, root) {
-                                let mut at = media_path.clone();
-                                at.extend(["examples".into(), name]);
-                                findings.push(Finding {
-                                    rule_id: "oas3-valid-media-example".into(),
-                                    path: pointer(&at),
-                                    message:
+                            let validator = validator.get_or_insert_with(|| {
+                                if schema_has_external_refs(schema, root) {
+                                    return Err(
                                         "Example could not be checked because its schema uses an external reference."
-                                            .into(),
-                                    severity: Severity::Info,
-                                });
-                                continue;
-                            }
-                            let mut schema_root = root.clone();
-                            if !version31 {
-                                make_30_nullable(&mut schema_root);
-                            }
-                            let Some(root_obj) = schema_root.as_object_mut() else {
-                                continue;
-                            };
-                            root_obj.insert("allOf".into(), Value::Array(vec![schema.clone()]));
-                            if version31 {
-                                root_obj.insert(
-                                    "$schema".into(),
-                                    Value::String("https://json-schema.org/draft/2020-12/schema".into()),
-                                );
-                            } else {
-                                root_obj.insert(
-                                    "$schema".into(),
-                                    Value::String("http://json-schema.org/draft-04/schema#".into()),
-                                );
-                            }
-                            let validator = if version31 {
-                                jsonschema::draft202012::options().offline().build(&schema_root)
-                            } else {
-                                jsonschema::draft4::options().offline().build(&schema_root)
-                            };
+                                            .to_owned(),
+                                    );
+                                }
+                                let mut schema_root = root.clone();
+                                if !version31 {
+                                    make_30_nullable(&mut schema_root);
+                                }
+                                let Some(root_obj) = schema_root.as_object_mut() else {
+                                    return Err("Example could not be checked because the document is not an object."
+                                        .to_owned());
+                                };
+                                root_obj.insert("allOf".into(), Value::Array(vec![schema.clone()]));
+                                if version31 {
+                                    root_obj.insert(
+                                        "$schema".into(),
+                                        Value::String("https://json-schema.org/draft/2020-12/schema".into()),
+                                    );
+                                } else {
+                                    root_obj.insert(
+                                        "$schema".into(),
+                                        Value::String("http://json-schema.org/draft-04/schema#".into()),
+                                    );
+                                }
+                                if version31 {
+                                    jsonschema::draft202012::options().offline().build(&schema_root)
+                                } else {
+                                    jsonschema::draft4::options().offline().build(&schema_root)
+                                }
+                                .map_err(|error| format!("Example could not be checked: {error}"))
+                            });
                             let result = match validator {
                                 Ok(validator) => validator.iter_errors(&sample).next().map(|e| e.to_string()),
-                                Err(error) => {
+                                Err(message) => {
                                     let mut at = media_path.clone();
                                     at.extend(["examples".into(), name.clone()]);
                                     findings.push(Finding {
                                         rule_id: "oas3-valid-media-example".into(),
                                         path: pointer(&at),
-                                        message: format!("Example could not be checked: {error}"),
+                                        message: message.clone(),
                                         severity: Severity::Info,
                                     });
                                     None
@@ -568,19 +566,27 @@ where
 }
 
 /// The case's path values under the operation's new parameter names: a surviving name keeps its value, and a
-/// renamed one (same position, same count) takes it along.
-fn moved_values(request: &Request, names: &[String]) -> Vec<KeyValue> {
+/// renamed one takes it along when the route positions agree in both directions.
+fn moved_values(request: &Request, names: &[String], old_route: &str, new_route: &str) -> Vec<KeyValue> {
     let old = &request.openapi_path_parameters;
+    let positions = route_parameters(old_route).zip(route_parameters(new_route));
     names
         .iter()
-        .enumerate()
-        .filter_map(|(i, name)| {
+        .filter_map(|name| {
             let from = if old.contains(name) {
-                name
+                name.as_str()
             } else {
-                old.get(i).filter(|n| old.len() == names.len() && !names.contains(n))?
+                let (before, after) = positions.as_ref().filter(|(a, b)| a.len() == b.len())?;
+                let from = before[after.iter().position(|n| *n == name)?];
+                if names.iter().any(|n| n == from)
+                    || !old.iter().any(|n| n == from)
+                    || !before.iter().zip(after).all(|(&a, &b)| (a == from) == (b == name))
+                {
+                    return None;
+                }
+                from
             };
-            let value = request.openapi_path_values.iter().find(|p| &p.key == from)?;
+            let value = request.openapi_path_values.iter().find(|p| p.key == from)?;
             Some(KeyValue {
                 key: name.clone(),
                 ..value.clone()
@@ -600,9 +606,7 @@ pub fn blocker(project: &Project) -> Option<Blocker> {
     if project.openapi_draft.is_some() {
         return Some(Blocker::Draft);
     }
-    validate(project.openapi.as_ref()?)
-        .apply_blocked
-        .then_some(Blocker::UnsupportedVersion)
+    (!supported_version(project.openapi.as_ref()?)).then_some(Blocker::UnsupportedVersion)
 }
 
 pub enum Edit {
@@ -714,9 +718,7 @@ fn route_parameters(route: &str) -> Option<Vec<&str>> {
         if name.contains('/') || tail.contains('}') || !openapi::safe_parameter_name(name) {
             return None;
         }
-        if !names.contains(&name) {
-            names.push(name);
-        }
+        names.push(name);
     }
     Some(names)
 }
@@ -743,8 +745,10 @@ pub fn add_endpoint(project: &mut Project, route: &str, method: &str) -> Result<
         return Err(EditError::Exists);
     }
     let mut operation = serde_json::json!({"responses": {"200": {"description": "OK"}}});
+    let mut seen = BTreeSet::new();
     let parameters = names
         .into_iter()
+        .filter(|name| seen.insert(*name))
         .map(|name| serde_json::json!({"name": name, "in": "path", "required": true, "schema": {"type": "string"}}))
         .collect::<Vec<_>>();
     if !parameters.is_empty() {
@@ -759,26 +763,40 @@ pub fn draft_pointer(project: &Project, applied: &str) -> String {
     follow(applied, &project.openapi_moves)
 }
 
-pub fn resolve_operation<'a, 'doc>(
-    moves: &[(String, String)],
-    before: &[openapi::Operation<'_>],
-    after: &'a [openapi::Operation<'doc>],
-    pointer: &str,
-) -> Option<&'a openapi::Operation<'doc>> {
-    let was = before.iter().find(|operation| operation.pointer == pointer)?;
-    let moved = follow(pointer, moves);
-    if moved.is_empty() {
-        return None;
+pub struct OperationMatches<'a, 'doc> {
+    before: HashMap<&'a str, &'a openapi::Operation<'doc>>,
+    after: HashMap<&'a str, &'a openapi::Operation<'doc>>,
+    new_routes: HashMap<(&'static str, String), Option<&'a openapi::Operation<'doc>>>,
+}
+
+impl<'a, 'doc> OperationMatches<'a, 'doc> {
+    pub fn new(before: &'a [openapi::Operation<'doc>], after: &'a [openapi::Operation<'doc>]) -> Self {
+        let before: HashMap<_, _> = before.iter().map(|op| (op.pointer.as_str(), op)).collect();
+        let mut new_routes = HashMap::new();
+        for op in after.iter().filter(|op| !before.contains_key(op.pointer.as_str())) {
+            new_routes
+                .entry((op.method, shape(op.path)))
+                .and_modify(|entry| *entry = None)
+                .or_insert(Some(op));
+        }
+        Self {
+            before,
+            after: after.iter().map(|op| (op.pointer.as_str(), op)).collect(),
+            new_routes,
+        }
     }
-    after.iter().find(|operation| operation.pointer == moved).or_else(|| {
-        // Source can rename a path parameter without recording a structured move.
-        let mut fits = after.iter().filter(|operation| {
-            operation.method == was.method
-                && shape(operation.path) == shape(was.path)
-                && !before.iter().any(|old| old.pointer == operation.pointer)
-        });
-        fits.next().filter(|_| fits.next().is_none())
-    })
+
+    pub fn resolve(&self, moves: &[(String, String)], pointer: &str) -> Option<&'a openapi::Operation<'doc>> {
+        let was = self.before.get(pointer)?;
+        let moved = follow(pointer, moves);
+        if moved.is_empty() {
+            return None;
+        }
+        self.after.get(moved.as_str()).copied().or_else(|| {
+            // Source can rename a path parameter without recording a structured move.
+            self.new_routes.get(&(was.method, shape(was.path))).copied().flatten()
+        })
+    }
 }
 
 /// Where a bound operation went after the draft's renames and removals; "" once removed.
@@ -835,46 +853,50 @@ pub fn apply(project: &mut Project, unbind: bool) -> Result<(), ApplyError> {
         let report = validate(&new);
         return Err(ApplyError::Invalid(report.errors));
     }
-    let old = project.openapi.clone().unwrap_or_default();
-    let before = openapi::operations(&old);
+    let old = project.openapi.as_ref().unwrap_or(&Value::Null);
+    let before = openapi::operations(old);
     let after = openapi::operations(&new);
-    // For each bound operation: where its cases go (`None`: it is gone).
-    let target = |pointer: &str| resolve_operation(&project.openapi_moves, &before, &after, pointer);
+    let operations = OperationMatches::new(&before, &after);
     let nested = project.folders.iter().flat_map(|f| &f.requests);
-    let mut orphaned: Vec<(String, usize)> = vec![];
+    let mut targets = HashMap::new();
+    let mut orphaned = vec![];
+    let mut orphan_positions = HashMap::new();
     for request in project.requests.iter().chain(nested) {
         let Some(pointer) = request.openapi_operation.as_deref() else {
             continue;
         };
-        if let Some(was) = before.iter().find(|o| o.pointer == pointer)
-            && target(pointer).is_none()
-        {
-            let label = format!("{} {}", was.method.to_ascii_uppercase(), was.path);
-            match orphaned.iter_mut().find(|(l, _)| *l == label) {
-                Some((_, count)) => *count += 1,
-                None => orphaned.push((label, 1)),
-            }
+        let Some(&was) = operations.before.get(pointer) else {
+            continue;
+        };
+        let target = targets
+            .entry(was.pointer.as_str())
+            .or_insert_with(|| operations.resolve(&project.openapi_moves, pointer));
+        if target.is_none() && !unbind {
+            let index = *orphan_positions.entry(was.pointer.as_str()).or_insert_with(|| {
+                orphaned.push((format!("{} {}", was.method.to_ascii_uppercase(), was.path), 0));
+                orphaned.len() - 1
+            });
+            orphaned[index].1 += 1;
         }
     }
     if !orphaned.is_empty() && !unbind {
         return Err(ApplyError::Orphaned(orphaned));
     }
-    let mut next = project.clone();
-    let nested = next.folders.iter_mut().flat_map(|f| f.requests.iter_mut());
-    for request in next.requests.iter_mut().chain(nested) {
-        let Some(pointer) = request.openapi_operation.clone() else {
+    let nested = project.folders.iter_mut().flat_map(|f| f.requests.iter_mut());
+    for request in project.requests.iter_mut().chain(nested) {
+        let Some(pointer) = request.openapi_operation.as_deref() else {
             continue;
         };
-        let Some(was) = before.iter().find(|o| o.pointer == pointer) else {
+        let Some(&was) = operations.before.get(pointer) else {
             continue;
         };
-        let Some(now) = target(&pointer) else {
+        let Some(&Some(now)) = targets.get(pointer) else {
             request.openapi_operation = None;
             request.openapi_server_required = false;
             continue;
         };
         // Route and method belong to the operation; everything else is the case's own.
-        let (a, b) = (openapi::case(project, &old, was), openapi::case(project, &new, now));
+        let (a, b) = (openapi::case(old, was), openapi::case(&new, now));
         let routes = (
             openapi::templated(was.path, &a.openapi_path_parameters),
             openapi::templated(now.path, &b.openapi_path_parameters),
@@ -899,16 +921,15 @@ pub fn apply(project: &mut Project, unbind: bool) -> Result<(), ApplyError> {
         if a.method != b.method {
             request.method = b.method;
         }
-        request.openapi_path_values = moved_values(request, &b.openapi_path_parameters);
+        request.openapi_path_values = moved_values(request, &b.openapi_path_parameters, was.path, now.path);
         request.openapi_path_parameters = b.openapi_path_parameters;
         request.openapi_server_required = server_required;
         request.openapi_operation = Some(now.pointer.clone());
     }
-    next.openapi = Some(new.clone());
-    next.openapi_source = source;
-    next.openapi_format = format.into();
-    discard(&mut next);
-    *project = next;
+    project.openapi = Some(new);
+    project.openapi_source = source;
+    project.openapi_format = format.into();
+    discard(project);
     Ok(())
 }
 
@@ -1071,14 +1092,24 @@ mod tests {
         let local = json!({
             "openapi": "3.1.0", "info": {"title": "T", "version": "1"}, "paths": {},
             "components": {"schemas": {"Count": {"type": "integer", "minimum": 1}}},
-            "x-sample": {"content": {"application/json": {"schema": {"$ref": "#/components/schemas/Count"}, "example": 0}}}
+            "x-sample": {"content": {"application/json": {
+                "schema": {"$ref": "#/components/schemas/Count"},
+                "examples": {"tooSmall":{"value":0}, "wrongType":{"value":"a"}, "valid":{"value":5}}
+            }}}
         });
         let report = validate(&local);
-        assert!(
-            report
-                .errors
-                .iter()
-                .any(|error| error.contains("oas3-valid-media-example"))
+        let paths = report
+            .findings
+            .iter()
+            .filter(|finding| finding.rule_id == "oas3-valid-media-example" && finding.severity == Severity::Error)
+            .map(|finding| finding.path.as_str())
+            .collect::<Vec<_>>();
+        assert_eq!(
+            paths,
+            [
+                "#/x-sample/content/application~1json/examples/tooSmall",
+                "#/x-sample/content/application~1json/examples/wrongType",
+            ]
         );
         let external = json!({
             "openapi": "3.1.0", "info": {"title": "T", "version": "1"}, "paths": {},
@@ -1164,6 +1195,36 @@ mod tests {
         let moved = text(&p).replace("/a/{petId}", "/elsewhere/{petId}");
         set_text(&mut p, &moved);
         assert!(matches!(apply(&mut p, false), Err(ApplyError::Orphaned(_))));
+    }
+
+    #[test]
+    fn route_renames_keep_values_in_route_order_even_with_reordered_declarations() {
+        let parameter = |name: &str| json!({"name":name,"in":"path","required":true,"schema":{"type":"string"}});
+        let document = |route: &str, parameters: Vec<Value>| {
+            json!({
+                "openapi":"3.1.0","info":{"title":"Demo","version":"1"},
+                "servers":[{"url":"https://e.test"}],
+                "paths":{route:{"get":{"parameters":parameters}}}
+            })
+        };
+        let old = document("/orgs/{org}/users/{user}", vec![parameter("org"), parameter("user")]);
+        let mut project = openapi::import(&old.to_string()).unwrap().0;
+        project.requests[0].openapi_path_values = vec![KeyValue::new("org", "42"), KeyValue::new("user", "99")];
+        let draft = document(
+            "/orgs/{team}/users/{member}",
+            vec![parameter("member"), parameter("team")],
+        );
+        set_text(&mut project, &draft.to_string());
+        apply(&mut project, false).unwrap();
+        let request = &project.requests[0];
+        assert_eq!(
+            request.openapi_path_values,
+            [KeyValue::new("member", "99"), KeyValue::new("team", "42")]
+        );
+        assert_eq!(
+            crate::http::prepare(&project, &[], request).unwrap().url,
+            "https://e.test/orgs/42/users/99"
+        );
     }
 
     #[test]
