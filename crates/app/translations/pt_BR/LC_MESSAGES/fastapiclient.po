@@ -1900,8 +1900,8 @@ msgid "Adds the folders, requests and environments of an Insomnia v5 export (YAM
 msgstr "Adiciona as pastas, requisições e ambientes de uma exportação v5 do Insomnia (YAML) como um novo projeto."
 
 msgctxt "Transfer"
-msgid "Imports a local OpenAPI 3.0 or 3.1 JSON or YAML document as a new project."
-msgstr "Importa um documento OpenAPI 3.0 ou 3.1 local, em JSON ou YAML, como um novo projeto."
+msgid "OpenAPI import is experimental. Imports a local OpenAPI 3.0 or 3.1 JSON or YAML document as a new project."
+msgstr "A importação OpenAPI é experimental. Importa um documento OpenAPI 3.0 ou 3.1 local, em JSON ou YAML, como um novo projeto."
 
 msgctxt "Transfer"
 msgid "Creates a self-contained HTML documentation file for each ticked OpenAPI project."
@@ -2202,6 +2202,10 @@ msgstr "Preferências"
 msgctxt "MainMenu"
 msgid "Appearance"
 msgstr "Aparência"
+
+msgctxt "MainMenu"
+msgid "OpenAPI mode (experimental)"
+msgstr "Modo OpenAPI (experimental)"
 
 msgctxt "MainMenu"
 msgid "System"

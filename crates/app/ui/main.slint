@@ -732,6 +732,8 @@ export component Main inherits Window {
     callback language-changed(int);
     callback indent-spaces-changed(int);
     callback theme-changed(int);
+    in-out property <bool> openapi-enabled;
+    callback openapi-changed(bool);
     changed color-scheme-index => {
         Palette.color-scheme = root.color-scheme-index == 1 ? ColorScheme.light
             : root.color-scheme-index == 2 ? ColorScheme.dark : ColorScheme.unknown;
@@ -2356,6 +2358,8 @@ export component Main inherits Window {
         width: root.width;
         height: root.height;
         auto-beautify <=> root.auto-beautify;
+        openapi-enabled <=> root.openapi-enabled;
+        openapi-changed(enabled) => { root.openapi-changed(enabled); }
         indent-spaces <=> root.indent-spaces;
         color-scheme-index <=> root.color-scheme-index;
         language-index <=> root.language-index;
@@ -2370,9 +2374,9 @@ export component Main inherits Window {
         height: root.height;
         has-project: root.project-options.length > 0;
         // A project with a contract offers this on the request itself.
-        can-add-to-contract: root.selected-kind == 2 && !root.has-contract;
+        can-add-to-contract: root.openapi-enabled && root.selected-kind == 2 && !root.has-contract;
         add-to-contract => { root.manage-open = false; StepState.open(2); }
-        can-add-contract: root.selected-kind >= 0 && !root.has-contract;
+        can-add-contract: root.openapi-enabled && root.selected-kind >= 0 && !root.has-contract;
         // The project stays the same, so the Design view opened here is not reset by the refresh.
         add-contract => { root.manage-open = false; root.add-contract(); ContractState.open(1); }
         // Nothing is created until a name is entered and confirmed.
@@ -2439,6 +2443,7 @@ export component Main inherits Window {
         width: root.width;
         height: root.height;
         exporting: root.transfer-mode == 0;
+        openapi-enabled: root.openapi-enabled;
         format <=> root.transfer-format;
         path <=> root.transfer-path;
         include-values <=> root.transfer-include;

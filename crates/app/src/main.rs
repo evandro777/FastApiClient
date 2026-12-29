@@ -195,6 +195,7 @@ fn main() {
     ui.set_request_split(settings.request_split);
     ui.set_source_findings_height(settings.source_findings_height);
     ui.set_color_scheme_index(theme_index(&settings.theme));
+    ui.set_openapi_enabled(settings.openapi_enabled);
     if fixture_run && let Ok(theme) = std::env::var("FASTAPICLIENT_THEME") {
         ui.set_color_scheme_index(theme_index(&theme));
     }
@@ -391,7 +392,7 @@ fn main() {
         Ok(
             p @ ("export" | "export-html" | "export-openapi" | "import" | "insomnia" | "openapi" | "import-headers"
             | "import-auth"),
-        ) => {
+        ) if p != "openapi" || fixture_run || ui.get_openapi_enabled() => {
             // 0 export, 1 import, 2 import with Insomnia, 3 import with OpenAPI, 4 HTML export, 5 OpenAPI export.
             let dialog = match p {
                 "export" => 0,
@@ -403,6 +404,9 @@ fn main() {
                 _ => 2,
             };
             transfer::prepare(&ui, &c, if dialog >= 4 { 0 } else { dialog.min(1) });
+            if dialog == 3 && fixture_run {
+                ui.set_openapi_enabled(true);
+            }
             ui.set_transfer_format(match dialog {
                 2 | 4 => 1,
                 5 => 3,
@@ -2151,6 +2155,16 @@ fn wire(ui: &Main, c: &Ctx, settings: Settings) {
         }
     });
     let settings = Rc::new(RefCell::new(settings));
+    ui.on_openapi_changed({
+        let (weak, c, settings) = (ui.as_weak(), c.clone(), settings.clone());
+        move |enabled| {
+            if c.app.borrow().persist {
+                let mut s = settings.borrow_mut();
+                s.openapi_enabled = enabled;
+                save_settings(&weak.unwrap(), &s);
+            }
+        }
+    });
     // Saved as soon as it changes: a killed session would otherwise lose the choice.
     ui.on_theme_changed({
         let (weak, c, settings) = (ui.as_weak(), c.clone(), settings.clone());

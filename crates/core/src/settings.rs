@@ -32,6 +32,7 @@ pub struct Settings {
     pub indent_spaces: u8,
     /// "" follows the system's light or dark mode; otherwise "light" or "dark".
     pub theme: String,
+    pub openapi_enabled: bool,
     pub sidebar_width: f32,
     pub request_split: f32,
     /// Preferred height, in pixels, of the OpenAPI Source validation findings dock.
@@ -53,6 +54,7 @@ impl Default for Settings {
             auto_beautify: true,
             indent_spaces: 4,
             theme: String::new(),
+            openapi_enabled: false,
             sidebar_width: 300.0,
             request_split: 0.5,
             source_findings_height: 150.0,
@@ -160,6 +162,13 @@ mod tests {
         assert_eq!(old.theme, "");
         let dark: Settings = toml::from_str("theme = \"dark\"").unwrap();
         assert_eq!(dark.theme, "dark");
+    }
+
+    #[test]
+    fn openapi_is_opt_in() {
+        assert!(!parse("width = 700").unwrap().openapi_enabled);
+        let enabled = parse("openapi_enabled = true").unwrap();
+        assert!(parse(&toml::to_string(&enabled).unwrap()).unwrap().openapi_enabled);
     }
 
     #[test]

@@ -67,6 +67,8 @@ component MenuCard inherits Rectangle {
 // Preferences: Appearance first (the family rule), then the app's own options. This is where future ones go.
 export component MainMenu inherits MenuCard {
     in-out property <bool> auto-beautify;
+    in-out property <bool> openapi-enabled;
+    callback openapi-changed(bool);
     in-out property <int> indent-spaces;
     // 0 follows the system, 1 light, 2 dark (settings.theme).
     in-out property <int> color-scheme-index;
@@ -120,6 +122,13 @@ export component MainMenu inherits MenuCard {
         color: Family.muted;
         wrap: word-wrap;
         min-width: 0px;
+    }
+    PrefRow {
+        label: @tr("OpenAPI mode (experimental)");
+        Switch {
+            checked <=> root.openapi-enabled;
+            toggled => { root.openapi-changed(self.checked); }
+        }
     }
 }
 
