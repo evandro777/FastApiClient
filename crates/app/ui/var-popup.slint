@@ -47,6 +47,10 @@ export component VarList inherits Rectangle {
             pop.close();
         }
     }
+    function pick(name: string) {
+        root.dismiss();
+        root.picked(name);
+    }
     // True when the key was used by the list.
     public function handle(e: KeyEvent) -> bool {
         if !root.open { return false; }
@@ -55,9 +59,7 @@ export component VarList inherits Rectangle {
         if e.text == Key.Escape { root.dismiss(); return true; }
         if e.text == Key.Return || e.text == Key.Tab {
             if root.shown.length == 0 { root.dismiss(); return true; }
-            let name = root.shown[root.sel];
-            root.dismiss();
-            root.picked(name);
+            root.pick(root.shown[root.sel]);
             return true;
         }
         return false;
@@ -100,7 +102,8 @@ export component VarList inherits Rectangle {
                 vertical-alignment: center;
                 overflow: elide;
             }
-            ta := TouchArea { clicked => { root.dismiss(); root.picked(name); } }
+            // Closing the popup removes the row, so finish the selection in VarList.
+            ta := TouchArea { clicked => { root.pick(name); } }
         }
       }
     }
