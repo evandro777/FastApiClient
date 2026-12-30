@@ -27,6 +27,18 @@
     <launchable type="desktop-id">io.github.evandro777.FastApiClient.desktop</launchable>
     <content_rating type="oars-1.1"/>
     <releases>
+        <release version="0.4.0" date="2026-12-29">
+            <description>
+                <ul>
+                    <li>Preview the resolved URL and query parameters before sending a request.</li>
+                    <li>Restore the window size, position and maximized state on restart.</li>
+                    <li>Select a variable autocomplete suggestion with the mouse.</li>
+                    <li>Enable experimental OpenAPI mode in Preferences to import OpenAPI 3.0 and 3.1 contracts and create runnable cases for their operations.</li>
+                    <li>Edit operation documentation and contract drafts, inspect validation findings, try draft operations with temporary cases, and export applied contracts or standalone HTML documentation.</li>
+                    <li>Update D-Bus dependencies to address denial-of-service vulnerabilities.</li>
+                </ul>
+            </description>
+        </release>
         <release version="0.3.2" date="2026-11-28">
             <description>
                 <p>Features and fixes:</p>

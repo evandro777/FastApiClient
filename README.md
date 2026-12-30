@@ -15,6 +15,8 @@ Landing page: <https://evandro777.github.io/FastApiClient/> (published by the Fl
 
 ## Features
 
+To import OpenAPI files or create contracts, enable **OpenAPI mode (experimental)** in **Preferences**. Existing OpenAPI projects remain accessible.
+
 - **Build and organize requests.** Create projects and nested folders, then add requests with a method, URL, query parameters, headers, authentication and a body. Select a request to duplicate it from its row action. Shared headers and authentication can be set for a project or folder.
 - **Reuse values.** Define variables in environments and use them across requests. Preview a resolved URL before sending; it includes enabled query parameters and uses cached response values when available. Requests can use dates, ask for input while sending, or take values from another request's JSON response, which supports common token and dependent-request workflows (see [Variables and functions](#variables-and-functions)).
 - **Edit and inspect data.** Edit JSON and XML with syntax colors, validation and formatting. Choose 2 or 4 spaces for editor indentation and request formatting. Press Ctrl+/ (or use the right-click menu) to comment or uncomment lines in JSON bodies and environments. View responses as received or in a formatted view, inspect response headers and the request that was sent, and search or copy response text. Recent responses remain available as you move between requests during the session.
