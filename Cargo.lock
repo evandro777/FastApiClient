@@ -1162,7 +1162,7 @@ source = "git+https://github.com/evandro777/FastMarkdown?rev=0a5cca071ec6296b13e
 
 [[package]]
 name = "fastapiclient"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "code-edit-slint",
  "fast-markdown-slint",
@@ -1177,7 +1177,7 @@ dependencies = [
 
 [[package]]
 name = "fastapiclient-core"
-version = "0.4.0"
+version = "0.4.1"
 dependencies = [
  "chrono",
  "code-edit 0.1.3",
