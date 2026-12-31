@@ -611,7 +611,6 @@ dependencies = [
 [[package]]
 name = "code-edit"
 version = "0.1.2"
-source = "git+https://github.com/evandro777/FastCodeEdit?tag=v0.1.2#ed79b420b41d304545b39306052efc55539fa41e"
 dependencies = [
  "icu_properties",
  "roxmltree",
@@ -625,7 +624,6 @@ dependencies = [
 [[package]]
 name = "code-edit-slint"
 version = "0.1.2"
-source = "git+https://github.com/evandro777/FastCodeEdit?tag=v0.1.2#ed79b420b41d304545b39306052efc55539fa41e"
 dependencies = [
  "code-edit",
  "slint",
