@@ -611,6 +611,21 @@ dependencies = [
 [[package]]
 name = "code-edit"
 version = "0.1.2"
+source = "git+https://github.com/evandro777/FastCodeEdit?tag=v0.1.2#ed79b420b41d304545b39306052efc55539fa41e"
+dependencies = [
+ "icu_properties",
+ "roxmltree",
+ "serde_json",
+ "syntect",
+ "unicode-linebreak",
+ "unicode-segmentation",
+ "unicode-width",
+]
+
+[[package]]
+name = "code-edit"
+version = "0.1.3"
+source = "git+https://github.com/evandro777/FastCodeEdit?tag=v0.1.3#cfc6807555229aa5becefa7f808bb43004d54375"
 dependencies = [
  "icu_properties",
  "roxmltree",
@@ -623,9 +638,10 @@ dependencies = [
 
 [[package]]
 name = "code-edit-slint"
-version = "0.1.2"
+version = "0.1.3"
+source = "git+https://github.com/evandro777/FastCodeEdit?tag=v0.1.3#cfc6807555229aa5becefa7f808bb43004d54375"
 dependencies = [
- "code-edit",
+ "code-edit 0.1.3",
  "slint",
 ]
 
@@ -1132,16 +1148,17 @@ dependencies = [
 [[package]]
 name = "fast-markdown-core"
 version = "0.1.2"
-source = "git+https://github.com/evandro777/FastMarkdown?rev=e2cf6d5fcc39409509a01f567f66b581106d080d#e2cf6d5fcc39409509a01f567f66b581106d080d"
+source = "git+https://github.com/evandro777/FastMarkdown?rev=0a5cca071ec6296b13e8c06ed0fd52f5ed660cb7#0a5cca071ec6296b13e8c06ed0fd52f5ed660cb7"
 dependencies = [
- "code-edit",
+ "code-edit 0.1.2",
+ "image-webp",
  "pulldown-cmark",
 ]
 
 [[package]]
 name = "fast-markdown-slint"
 version = "0.1.2"
-source = "git+https://github.com/evandro777/FastMarkdown?rev=e2cf6d5fcc39409509a01f567f66b581106d080d#e2cf6d5fcc39409509a01f567f66b581106d080d"
+source = "git+https://github.com/evandro777/FastMarkdown?rev=0a5cca071ec6296b13e8c06ed0fd52f5ed660cb7#0a5cca071ec6296b13e8c06ed0fd52f5ed660cb7"
 
 [[package]]
 name = "fastapiclient"
@@ -1163,7 +1180,7 @@ name = "fastapiclient-core"
 version = "0.4.0"
 dependencies = [
  "chrono",
- "code-edit",
+ "code-edit 0.1.3",
  "enumset",
  "fast-markdown-core",
  "jsonschema",
