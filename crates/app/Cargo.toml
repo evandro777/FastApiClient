@@ -17,7 +17,7 @@ code-edit-slint = { git = "https://github.com/evandro777/FastCodeEdit", tag = "v
 fast-markdown-slint = { git = "https://github.com/evandro777/FastMarkdown", rev = "0a5cca071ec6296b13e8c06ed0fd52f5ed660cb7" }
 # The file chooser of the import dialog, through the xdg-desktop-portal (works inside the Flatpak). No GTK, no wayland
 # parent-window support: the dialog is not modal, which is fine here.
-rfd = { version = "0.17", default-features = false, features = ["xdg-portal"] }
+rfd = { version = "0.18", default-features = false, features = ["xdg-portal"] }
 slint = { version = "1.19", default-features = false, features = ["std", "backend-winit", "renderer-software", "software-renderer-systemfonts", "compat-1-2", "unstable-winit-030", "unstable-fontique-012"] }
 # `instance::raise` switches workspace; already in the tree through winit.
 x11rb = "0.13"
